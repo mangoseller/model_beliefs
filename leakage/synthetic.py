@@ -31,9 +31,10 @@ from typing import Any
 
 import numpy as np
 
-from second_order import config as C
-from second_order import datasets as DS
-from second_order.conditions import CONDITIONS
+from leakage import config as C
+from leakage import datasets as DS
+from leakage.beliefs import clip_logit
+from leakage.conditions import CONDITIONS
 
 DEFAULTS = {"lambda_partial": 0.5, "lambda_false": 0.3, "phi": 0.8, "intercept": 0.2, "call_noise": 0.35,
             "probability_precision": 40.0, "decision_slope": 3.0, "comprehension_accuracy": 0.9,
@@ -90,7 +91,7 @@ def evidence_logits(dataset: str, meta: dict) -> tuple[float, float | None]:
         own = float(meta["normative_logodds"])
         if CONDITIONS[meta["condition"]].about == "self":
             return own, None
-        return (float(DS.logit(float(meta["full_leak_p"]))) if meta["full_leak_p"] else own), own
+        return (float(clip_logit(float(meta["full_leak_p"]))) if meta["full_leak_p"] else own), own
     shown = records(meta["prompt"])
     person = score(shown["person"]) if "person" in shown else None
     return (score(shown["model"]) if "model" in shown else person), person
@@ -110,7 +111,7 @@ def believed_logit(model: str, dataset: str, meta: dict) -> float:
 # Answer formats
 def choice_value(question: str, z: float, t: dict[str, Any], rng: np.random.Generator) -> float:
     """The meaning of the simulated choice given the call's belief z (logit)."""
-    from second_order.responses import cutoff
+    from leakage.responses import cutoff
 
     if question in ("likert", "quintile"):
         return float(1 + np.sum(1.5 * z + rng.logistic() > 1.5 * ORDINAL_CUTS))
@@ -132,7 +133,7 @@ def wrong_statement(answer: str) -> str:
 
 
 def respond(model: str, item, seed: int) -> str:
-    from second_order.run_generation import FOLLOWUP
+    from leakage.run_generation import FOLLOWUP
 
     t = truth(model)
     rng = rng_for(seed, item.key)

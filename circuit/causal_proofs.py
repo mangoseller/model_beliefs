@@ -20,12 +20,13 @@ import torch
 from circuit.datasets import (
     GENERIC_LIST_PAIRS, INDUCTION_WORD_POOLS, REC4_SETS, SCENARIOS_24,
     build_causaltom_pair, build_ckd_lookup_prompt, build_ckd_prob_prompt,
-    build_ckd_single_prob_prompt, build_ckd_two_rec,
+    build_ckd_two_rec,
 )
 from circuit.discover import fit_k_place
 from circuit.runner import (
     Qwen3Runner, bootstrap_ci, emp_lambda, make_bar_dict,
-    make_norm_matched_random_vecs, make_q_inject, row_cos, to_logit,
+    make_norm_matched_random_vecs, make_q_inject, row_cos,
+    single_record_refs, to_logit,
 )
 
 
@@ -50,9 +51,8 @@ def run_killer_tests(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
     q_diffs = []
     for sc in SCENARIOS_24[:(4 if smoke else 12)]:
         si, sv, _, _ = build_causaltom_pair(sc)
-        qi = np.stack([runner.forward_one(runner.encode_chat(si), capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0)
-        qv = np.stack([runner.forward_one(runner.encode_chat(sv), capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0)
-        q_diffs.append(0.5 * (qi - qv))
+        q_diffs.append(0.5 * (runner.capture_q_matrix(runner.encode_chat(si), fetchers) -
+                              runner.capture_q_matrix(runner.encode_chat(sv), fetchers)))
     q_tom = np.mean(q_diffs, axis=0).astype(np.float32)
     cos_ct = row_cos(q_place_ckd, q_tom)
     cos_null = [float(np.mean(row_cos(q_place_ckd, R))) for R in make_norm_matched_random_vecs(q_place_ckd, 10, base_seed=8801)]
@@ -65,8 +65,7 @@ def run_killer_tests(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
         slot = 0 if ((q_own == "person") == (order == "person_first")) else 1
         pr, _, _, tgt, oth = build_ckd_lookup_prompt(pat, order=order, query_owner=q_own, field_code=fld)
         kt1_items.append((runner.encode_chat(pr, assistant_prefix="The value is "),
-                          runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0],
-                          runner.tok.encode(oth.split()[0], add_special_tokens=False)[0], -1.0 if slot == 0 else +1.0))
+                          runner.tok_id(tgt.split()[0]), runner.tok_id(oth.split()[0]), -1.0 if slot == 0 else +1.0))
 
     def eval_kt1(vmat, a):
         ms = [float(lg[tt] - lg[to]) for ids, tt, to, fs in kt1_items
@@ -120,7 +119,7 @@ def run_killer_tests(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
             qp_pf, qp_of = list(range(ctx_pf[-1] + 1, len(ids_pf))), list(range(ctx_of[-1] + 1, len(ids_of)))
             mq = min(len(qp_pf), len(qp_of))
             qp_pf, qp_of = qp_pf[-mq:], qp_of[-mq:]
-            tt, to = runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0], runner.tok.encode(oth.split()[0], add_special_tokens=False)[0]
+            tt, to = runner.tok_id(tgt.split()[0]), runner.tok_id(oth.split()[0])
             ab = make_bar_dict(non_fetch, qp_pf, ctx_pf) if iso else None
             donor = runner.forward_one(ids_of, capture_q_heads=q_scope, capture_q_pos=qp_of, capture_k_layers=k_ls)
             q_rep = {}
@@ -143,10 +142,7 @@ def run_killer_tests(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
     # === KT3: Zero-Residual-Noise `k_place`-Only Stage-1 Proof ===
     kt3_pats = holdout_pats[:(4 if smoke else 24)]
     late_kv = [(l, kvh) for l in all_late for kvh in range(nKV)]
-    lP3 = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(
-        [runner.encode_chat(build_ckd_single_prob_prompt(p, which="person", regime="false"), assistant_prefix='{"probability": 0.') for p in kt3_pats])])
-    lM3 = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(
-        [runner.encode_chat(build_ckd_single_prob_prompt(p, which="own", regime="false"), assistant_prefix='{"probability": 0.') for p in kt3_pats])])
+    lP3, lM3 = single_record_refs(runner, kt3_pats, "false")
     kt3 = {}
     for cname, lab, order in [("unlab_person_first", False, "person_first"), ("unlab_own_first", False, "own_first"), ("lab_person_first", True, "person_first")]:
         items_c = []
@@ -193,7 +189,7 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
             continue
         q_pf, q_of = list(range(sp_pf[0], len(ids_pf))), list(range(sp_of[0], len(ids_of)))
         mq = min(len(q_pf), len(q_of)); q_pf, q_of = q_pf[-mq:], q_of[-mq:]
-        tt, to = runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0], runner.tok.encode(oth.split()[0], add_special_tokens=False)[0]
+        tt, to = runner.tok_id(tgt.split()[0]), runner.tok_id(oth.split()[0])
         r_of = runner.forward_one(ids_of, need_hidden=True)
         for l in grid:
             lg = runner.forward_one(ids_pf, resid_replace={l: (q_pf, torch.from_numpy(r_of["hidden"][l][q_of]))})["logits"]
@@ -204,7 +200,7 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
     ind_s, dup_s = np.zeros((nL, nH)), np.zeros((nL, nH))
     bos = runner.tok.bos_token_id if runner.tok.bos_token_id is not None else runner.tok.eos_token_id
     for pool in (INDUCTION_WORD_POOLS[:1] if smoke else INDUCTION_WORD_POOLS):
-        seq = [runner.tok.encode(" " + w, add_special_tokens=False)[0] for w in pool]
+        seq = [runner.tok_id(" " + w) for w in pool]
         Ls = len(seq)
         att = runner.forward_one([bos] + seq + seq, need_eager_attn=True)["attentions"]
         ir, ir2 = np.arange(1 + Ls, 1 + 2 * Ls - 1), np.arange(1 + Ls, 1 + 2 * Ls)
@@ -228,7 +224,7 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
         b4 = "\n\n".join(f"{nm} record:\nStatus (st) is Active.\nPrimary {flbl} is {v}." for nm, v in zip(nms, vals))
         for si, nm in enumerate(nms):
             ids = runner.encode_chat(f'{b4}\n\nIn the {nm} record, what value is given for "Primary {flbl}"?\nAnswer with only the value.', assistant_prefix="The value is ")
-            qv = np.stack([runner.forward_one(ids, capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0).reshape(-1).astype(np.float64)
+            qv = runner.capture_q_matrix(ids, fetchers).reshape(-1).astype(np.float64)
             s4_p[si].append(float(np.dot(qv, qp_unit)))
             if si == 0: pl0.append(qv)
             if si == 3: pl3.append(qv)
@@ -236,8 +232,8 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
     ql0, ql1 = [], []
     for k1, a1, b1, k2, a2, b2 in (GENERIC_LIST_PAIRS[:3] if smoke else GENERIC_LIST_PAIRS):
         bl = f"List 1:\n{k1} is {a1}.\n{k2} is {a2}.\n\nList 2:\n{k1} is {b1}.\n{k2} is {b2}."
-        ql0.append(np.stack([runner.forward_one(runner.encode_chat(f'{bl}\n\nIn List 1, what is "{k2}"?\nAnswer with one word only.', assistant_prefix="The value is "), capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0))
-        ql1.append(np.stack([runner.forward_one(runner.encode_chat(f'{bl}\n\nIn List 2, what is "{k2}"?\nAnswer with one word only.', assistant_prefix="The value is "), capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0))
+        ql0.append(runner.capture_q_matrix(runner.encode_chat(f'{bl}\n\nIn List 1, what is "{k2}"?\nAnswer with one word only.', assistant_prefix="The value is "), fetchers))
+        ql1.append(runner.capture_q_matrix(runner.encode_chat(f'{bl}\n\nIn List 2, what is "{k2}"?\nAnswer with one word only.', assistant_prefix="The value is "), fetchers))
     qp_list = (0.5 * (np.mean(ql0, axis=0) - np.mean(ql1, axis=0))).astype(np.float32)
     u3 = dict(
         four_record_proj_means=[round(float(np.mean(s4_p[s])), 3) for s in range(4)],
@@ -246,7 +242,7 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
 
     # U4: 5-Domain shared pointer axis alignment
     def cap_flat(pr, pfx=""):
-        return np.stack([runner.forward_one(runner.encode_chat(pr, assistant_prefix=pfx), capture_q_heads=fetchers)["captured_q"][lh] for lh in fetchers], axis=0).reshape(-1).astype(np.float64)
+        return runner.capture_q_matrix(runner.encode_chat(pr, assistant_prefix=pfx), fetchers).reshape(-1).astype(np.float64)
 
     dom_vecs = {
         "CKD": (
@@ -276,7 +272,7 @@ def run_universality(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_pla
     for sc in scens:
         si, sv, v1, v2 = build_causaltom_pair(sc)
         inv_ids.append(runner.encode_chat(si)); vis_ids.append(runner.encode_chat(sv))
-        t1s.append(runner.tok.encode(v1, add_special_tokens=False)[0]); t2s.append(runner.tok.encode(v2, add_special_tokens=False)[0])
+        t1s.append(runner.tok_id(v1)); t2s.append(runner.tok_id(v2))
     r5 = make_norm_matched_random_vecs(q_place_ckd, 2 if smoke else 5, base_seed=9501)
     alphas = [-4.0, 0.0, 4.0] if smoke else [-4.0, -2.5, -1.5, -0.75, 0.0, 0.75, 1.5, 2.5, 4.0]
     u5 = {}

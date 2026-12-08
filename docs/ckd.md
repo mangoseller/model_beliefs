@@ -56,4 +56,4 @@ Score main-file checks separately by setting, relation, and record order. Each s
 
 ## Checking the data
 
-From the repository root, run `python -m second_order.validate_ckd`. The validator reads the released files and checks the full row grid, evidence roles, metadata, response keys, option reversals, record order, replicate layouts, and patient eligibility. The three prompt files contain no model responses. Estimates of leakage, reliability, and check performance require an inference run.
+From the repository root, run `python -m leakage.validate_ckd`. The validator reads the released files and checks the full row grid, evidence roles, metadata, response keys, option reversals, record order, replicate layouts, and patient eligibility. The three prompt files contain no model responses. Estimates of leakage, reliability, and check performance require an inference run.

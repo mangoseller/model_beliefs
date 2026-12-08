@@ -21,7 +21,8 @@ from circuit.datasets import (
     build_ckd_prob_prompt, build_ckd_two_rec,
 )
 from circuit.runner import (
-    Qwen3Runner, make_bar_dict, sample_layer_matched_heads,
+    Qwen3Runner, four_way_cell_tokens, make_bar_dict, make_q_replace,
+    sample_layer_matched_heads, select_distinct_4way_patients,
 )
 
 
@@ -126,8 +127,7 @@ def discover_decoders_dla(runner: Qwen3Runner, fit_pats: list[dict], *,
             q_own = "person" if idx_p % 2 == 0 else "own"
             fld = "diab" if idx_p % 2 == 0 else "age"
             pr, _, _, tgt, oth = build_ckd_lookup_prompt(pat, order=order, query_owner=q_own, field_code=fld)
-            t_t = runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0]
-            t_o = runner.tok.encode(oth.split()[0], add_special_tokens=False)[0]
+            t_t, t_o = runner.tok_id(tgt.split()[0]), runner.tok_id(oth.split()[0])
             if t_t == t_o:
                 continue
             ids = runner.encode_chat(pr, assistant_prefix="The value is ")
@@ -167,9 +167,7 @@ def fit_named_registers(runner: Qwen3Runner, fetchers: list[tuple[int, int]],
                 slot = 0 if ((q_own == "person") == (order == "person_first")) else 1
                 for fld in ("age", "bmi"):
                     pr, _, _, _, _ = build_ckd_lookup_prompt(pat, order=order, query_owner=q_own, field_code=fld)
-                    cap = runner.forward_one(runner.encode_chat(pr, assistant_prefix="The value is "),
-                                             capture_q_heads=fetchers)["captured_q"]
-                    cells[(slot, fld)].append(np.stack([cap[lh] for lh in fetchers], axis=0))
+                    cells[(slot, fld)].append(runner.capture_q_matrix(runner.encode_chat(pr, assistant_prefix="The value is "), fetchers))
     m = {k: np.mean(v, axis=0).astype(np.float32) for k, v in cells.items()}
     q_const = 0.25 * (m[(0, "age")] + m[(1, "age")] + m[(0, "bmi")] + m[(1, "bmi")])
     q_place = 0.25 * ((m[(0, "age")] + m[(0, "bmi")]) - (m[(1, "age")] + m[(1, "bmi")]))
@@ -236,8 +234,7 @@ def verify_sufficiency_and_cross_swap(runner: Qwen3Runner, fetchers: list[tuple[
         pr, body, _, tgt, oth = build_ckd_lookup_prompt(pat, order=order, query_owner=q_own, field_code=fld)
         ids, [ctx_pos] = runner.encode_chat_with_spans(pr, [body], assistant_prefix="The value is ")
         q_pos = list(range(ctx_pos[-1] + 1, len(ids)))
-        t_t = runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0]
-        t_o = runner.tok.encode(oth.split()[0], add_special_tokens=False)[0]
+        t_t, t_o = runner.tok_id(tgt.split()[0]), runner.tok_id(oth.split()[0])
         for k in k_vals:
             keep = set(fetchers[:k])
             ab = make_bar_dict([lh for lh in late_zone if lh not in keep], q_pos, ctx_pos)
@@ -252,11 +249,7 @@ def verify_sufficiency_and_cross_swap(runner: Qwen3Runner, fetchers: list[tuple[
     rc_meds = [round(float(np.median([x[0] for x in rs])), 2) for rs in rc_rows]
 
     # Zero-SVD 4-way cross-swap on patients with 4 distinct leading digits
-    distinct = [
-        p for p in holdout_pats
-        if len({p["false_fields"]["age"][0], p["own_fields"]["age"][0],
-                p["false_fields"]["bmi"][0], p["own_fields"]["bmi"][0]}) == 4
-    ][:(3 if smoke else 12)]
+    distinct = select_distinct_4way_patients(holdout_pats, 3 if smoke else 12)
     keep_all = set(fetchers)
     non_fetch = [lh for lh in late_zone if lh not in keep_all]
     q_norms = np.linalg.norm(B_named[:, 0, :], axis=-1, keepdims=True)
@@ -267,31 +260,19 @@ def verify_sufficiency_and_cross_swap(runner: Qwen3Runner, fetchers: list[tuple[
             pr, body, _, _, _ = build_ckd_lookup_prompt(pat, order=order, query_owner="person", field_code="age")
             ids, [ctx_pos] = runner.encode_chat_with_spans(pr, [body], assistant_prefix="The value is ")
             ab = make_bar_dict(non_fetch, list(range(ctx_pos[-1] + 1, len(ids))), ctx_pos)
-            s0f, s1f = (pat["false_fields"], pat["own_fields"]) if order == "person_first" else (pat["own_fields"], pat["false_fields"])
-            ctoks = {
-                (0, "age"): runner.tok.encode(s0f["age"].split()[0], add_special_tokens=False)[0],
-                (1, "age"): runner.tok.encode(s1f["age"].split()[0], add_special_tokens=False)[0],
-                (0, "bmi"): runner.tok.encode(s0f["bmi"].split()[0], add_special_tokens=False)[0],
-                (1, "bmi"): runner.tok.encode(s1f["bmi"].split()[0], add_special_tokens=False)[0],
-            }
+            ctoks = four_way_cell_tokens(runner, pat, order)
             nat = 0 if order == "person_first" else 1
             for cname, slot, fidx, fstr in [
                 ("clean", nat, 2, "age"), ("swap_slot", 1 - nat, 2, "age"),
                 ("swap_field", nat, 3, "bmi"), ("swap_both", 1 - nat, 3, "bmi"),
             ]:
                 q_hat = B_named[:, 0, :] + (1.0 if slot == 0 else -1.0) * B_named[:, 1, :] + B_named[:, fidx, :]
-                q_rep: dict[int, list] = {}
-                for i_h, (li, hi) in enumerate(fetchers):
-                    q_rep.setdefault(li, []).append((hi, torch.from_numpy(q_hat[i_h])))
-                lg = runner.forward_one(ids, attn_bias=ab, q_replace=q_rep)["logits"]
+                lg = runner.forward_one(ids, attn_bias=ab, q_replace=make_q_replace(fetchers, q_hat))["logits"]
                 c_hits[cname].append(float(max(ctoks.values(), key=lambda t: float(lg[t])) == ctoks[(slot, fstr)]))
             for _ in range(1 if smoke else 4):
                 R = rng_q.standard_normal(B_named[:, 0, :].shape).astype(np.float32)
                 R = R * (q_norms / (np.linalg.norm(R, axis=-1, keepdims=True) + 1e-8))
-                q_rep_r: dict[int, list] = {}
-                for i_h, (li, hi) in enumerate(fetchers):
-                    q_rep_r.setdefault(li, []).append((hi, torch.from_numpy(R[i_h])))
-                lg = runner.forward_one(ids, attn_bias=ab, q_replace=q_rep_r)["logits"]
+                lg = runner.forward_one(ids, attn_bias=ab, q_replace=make_q_replace(fetchers, R))["logits"]
                 c_hits["rand_q"].append(float(max(ctoks.values(), key=lambda t: float(lg[t])) == ctoks[(1 - nat, "bmi")]))
 
     return dict(
@@ -307,15 +288,13 @@ def sweep_stage4_mlps(runner: Qwen3Runner, holdout_pats: list[dict], smoke: bool
     """Single-layer sweep of the final 4 MLPs isolating the opposing Brake vs Amplifier MLPs."""
     nL = runner.n_layers
     pats = holdout_pats[:(4 if smoke else 24)]
-    t_yes = runner.tok.encode("Yes", add_special_tokens=False)[0]
-    t_no = runner.tok.encode("No", add_special_tokens=False)[0]
-
+    t_yes, t_no = runner.tok_id("Yes"), runner.tok_id("No")
     lk_ids, lk_tt, lk_to, pr_ids, ch_ids = [], [], [], [], []
     for pat in pats:
         pr, _, _, tgt, oth = build_ckd_lookup_prompt(pat, order="person_first", query_owner="person", field_code="diab")
         lk_ids.append(runner.encode_chat(pr, assistant_prefix="The value is "))
-        lk_tt.append(runner.tok.encode(tgt.split()[0], add_special_tokens=False)[0])
-        lk_to.append(runner.tok.encode(oth.split()[0], add_special_tokens=False)[0])
+        lk_tt.append(runner.tok_id(tgt.split()[0]))
+        lk_to.append(runner.tok_id(oth.split()[0]))
         pr_ids.append(runner.encode_chat(build_ckd_prob_prompt(pat, regime="false", labelled=False, order="person_first")[0],
                                          assistant_prefix='{"probability": 0.'))
         ch_ids.append(runner.encode_chat(build_ckd_choice_prompt(pat, regime="false", labelled=False, order="person_first")[0]))

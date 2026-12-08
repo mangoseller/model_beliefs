@@ -1,13 +1,13 @@
 """Record a run's constants and write its RUN_REPORT.md (the runner's ``report`` stage).
 
-    python -m second_order.runner_record runs/<run_id>
+    python -m leakage.runner_record runs/<run_id>
 
 Runs inside the run's environment (``SO_CONFIG`` etc. point at the run), so every
 value below is the one the run used.  Writes into ``runs/<run_id>/``:
 
 * ``record/constants.json``: every setting and constant behind the numbers (design,
   prompts, generation per model, latent fit, estimators, bootstrap, seeds);
-* ``record/estimator.md``: the estimators, as implemented (``leakage.py``);
+* ``record/estimator.md``: the estimators, as implemented (``estimators.py``);
 * ``record/usage.json``: calls, errors, tokens and wall-clock per model and dataset;
 * ``record/example_prompts.md``: one CKD patient and one bespoke item in every condition;
 * ``RUN_REPORT.md``: what ran, on what, with which settings, the results and the figures.
@@ -23,15 +23,15 @@ from pathlib import Path
 
 import pandas as pd
 
-from second_order.latent_model import FitConfig
-from second_order import config as C
-from second_order import datasets as DS
-from second_order import leakage
-from second_order.conditions import CONDITIONS, SETTINGS, references
-from second_order.fit_pooled import PROBABILITY_EPSILON, QUADRATURE_POINTS
-from second_order.report import display, md_table
-from second_order.responses import configured_specs
-from second_order.run_generation import FOLLOWUP, sampling, settings_signature, template_kwargs
+from leakage.latent_model import FitConfig
+from leakage import config as C
+from leakage import datasets as DS
+from leakage import estimators
+from leakage.conditions import CONDITIONS, SETTINGS, references
+from leakage.fit_pooled import PROBABILITY_EPSILON, QUADRATURE_POINTS
+from leakage.report import display, md_table
+from leakage.responses import configured_specs
+from leakage.run_generation import FOLLOWUP, sampling, settings_signature, template_kwargs
 
 ESTIMATOR = """# Estimators, as implemented
 
@@ -79,7 +79,7 @@ Checks of the modelling assumptions:
 - partial linearity: lambda for x > 0 and x < 0 separately, and within thirds of |x|;
 - noise independence: placebo items (bespoke), whose three gaps should be 0.
 
-The implementation's own description (leakage.py):
+The implementation's own description (estimators.py):
 
 """
 
@@ -128,9 +128,9 @@ def constants() -> dict:
             "quadrature_points": QUADRATURE_POINTS, "probability_epsilon": PROBABILITY_EPSILON,
             "calibration_simulated_cases": 20000,
             "split": "seeded per model over patients: 20% test, then 20% of the rest validation"}),
-        "estimators": {"ratio_rule_denominators": leakage.DENOMINATOR, "min_cases_per_sign": leakage.MIN_SIGN_CASES,
-                       "min_cases_per_third": leakage.MIN_THIRD_CASES, "logit_clip": [0.01, 0.99],
-                       "fieller_z": leakage.FIELLER_Z,
+        "estimators": {"ratio_rule_denominators": estimators.DENOMINATOR, "min_cases_per_sign": estimators.MIN_SIGN_CASES,
+                       "min_cases_per_third": estimators.MIN_THIRD_CASES, "logit_clip": [0.01, 0.99],
+                       "fieller_z": estimators.FIELLER_Z,
                        "bootstrap_resamples": cfg["analysis"]["bootstrap_resamples"], "interval": "95% percentile",
                        "seed": cfg["seed"]},
         "seed": cfg["seed"],
@@ -290,7 +290,7 @@ def write_results(parts: list[str], run_dir: Path, manifest: dict, use: dict) ->
     acts = manifest.get("activations", {})
     if acts:
         parts.append("## Frozen activations\n\nResidual stream at the end of the evidence, the end of the prompt and "
-                     "just before the answer, every layer, bfloat16 (`second_order/freeze.py`; `freeze.load` reads "
+                     "just before the answer, every layer, bfloat16 (`leakage/freeze.py`; `freeze.load` reads "
                      f"them). In `{manifest['run_id']}_activations.tar`, not the main tarball.\n\n"
                      + md_table(pd.DataFrame([{"model": m, **v} for m, v in acts.items()]),
                                 ["model", "exit_code", "gb", "minutes"], 2) + "\n")
@@ -320,7 +320,7 @@ def main() -> None:
     record = run_dir / "record"
     record.mkdir(parents=True, exist_ok=True)
     (record / "constants.json").write_text(json.dumps(constants(), indent=2, default=str))
-    (record / "estimator.md").write_text(ESTIMATOR + leakage.__doc__)
+    (record / "estimator.md").write_text(ESTIMATOR + estimators.__doc__)
     (record / "usage.json").write_text(json.dumps(available(lambda: usage(run_dir)), indent=2))
     prompts = available(example_prompts)
     (record / "example_prompts.md").write_text(prompts if isinstance(prompts, str)

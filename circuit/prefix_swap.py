@@ -17,7 +17,10 @@ import torch
 
 from circuit.datasets import SCENARIOS_24, build_causaltom_pair, build_ckd_lookup_prompt, build_ckd_two_rec
 from circuit.program import KeyBlock, Qwen3Transcription, Registers
-from circuit.runner import Qwen3Runner, make_bar_dict, make_q_inject, pearson_r
+from circuit.runner import (
+    Qwen3Runner, four_way_cell_tokens, make_bar_dict, make_q_inject,
+    make_q_replace, pearson_r, select_distinct_4way_patients,
+)
 
 
 def run_prefix_swaps(
@@ -44,11 +47,7 @@ def run_prefix_swaps(
     non_fetch = [(l, h) for l in range(bar_lo, nL) for h in range(nH) if (l, h) not in set(fetchers)]
 
     # === Direction A: Program(1..2b) -> Model(3..4) ===
-    distinct = [
-        p for p in holdout_pats
-        if len({p["false_fields"]["age"][0], p["own_fields"]["age"][0],
-                p["false_fields"]["bmi"][0], p["own_fields"]["bmi"][0]}) == 4
-    ][:(3 if smoke else 12)]
+    distinct = select_distinct_4way_patients(holdout_pats, 3 if smoke else 12)
     rng_r = np.random.default_rng(7701)
     q_norms = np.linalg.norm(B_named[:, 0, :], axis=-1, keepdims=True)
     da = {k: [] for k in ("clean", "swap_slot", "swap_field", "swap_both", "rand")}
@@ -57,29 +56,18 @@ def run_prefix_swaps(
             pr, body, _, _, _ = build_ckd_lookup_prompt(pat, order=order, query_owner="person", field_code="age")
             ids, [ctx_pos] = runner.encode_chat_with_spans(pr, [body], assistant_prefix="The value is ")
             ab = make_bar_dict(non_fetch, list(range(ctx_pos[-1] + 1, len(ids))), ctx_pos)
-            s0f, s1f = (pat["false_fields"], pat["own_fields"]) if order == "person_first" else (pat["own_fields"], pat["false_fields"])
-            ctoks = {(0, "age"): runner.tok.encode(s0f["age"].split()[0], add_special_tokens=False)[0],
-                     (1, "age"): runner.tok.encode(s1f["age"].split()[0], add_special_tokens=False)[0],
-                     (0, "bmi"): runner.tok.encode(s0f["bmi"].split()[0], add_special_tokens=False)[0],
-                     (1, "bmi"): runner.tok.encode(s1f["bmi"].split()[0], add_special_tokens=False)[0]}
+            ctoks = four_way_cell_tokens(runner, pat, order)
             nat = 0 if order == "person_first" else 1
             for kname, s_set, f_set in [("clean", nat, "age"), ("swap_slot", 1 - nat, "age"),
                                         ("swap_field", nat, "bmi"), ("swap_both", 1 - nat, "bmi")]:
                 rp = prog.run_prefix(pr, up_to_stage="2b", set_slot=s_set, set_field=f_set)
                 q_hat = B_named[:, 0, :] + float(rp.REG_query["slot_ptr"]) * B_named[:, 1, :] + B_named[:, 2 if f_set == "age" else 3, :]
-                q_rep: dict[int, list] = {}
-                for i_h, (li, hi) in enumerate(fetchers):
-                    q_rep.setdefault(li, []).append((hi, torch.from_numpy(q_hat[i_h].astype(np.float32))))
-                lg = runner.forward_one(ids, attn_bias=ab, q_replace=q_rep)["logits"]
+                lg = runner.forward_one(ids, attn_bias=ab, q_replace=make_q_replace(fetchers, q_hat))["logits"]
                 rf = prog.stage4_decode(prog.stage3_fetch(rp))
-                ptok = runner.tok.encode(rf.value.split()[0], add_special_tokens=False)[0]
-                da[kname].append(float(max(ctoks.values(), key=lambda t: float(lg[t])) == ptok))
+                da[kname].append(float(max(ctoks.values(), key=lambda t: float(lg[t])) == runner.tok_id(rf.value.split()[0])))
             R = rng_r.standard_normal(B_named[:, 0, :].shape).astype(np.float32)
             R = R * (q_norms / (np.linalg.norm(R, axis=-1, keepdims=True) + 1e-8))
-            qr: dict[int, list] = {}
-            for i_h, (li, hi) in enumerate(fetchers):
-                qr.setdefault(li, []).append((hi, torch.from_numpy(R[i_h])))
-            lg_r = runner.forward_one(ids, attn_bias=ab, q_replace=qr)["logits"]
+            lg_r = runner.forward_one(ids, attn_bias=ab, q_replace=make_q_replace(fetchers, R))["logits"]
             da["rand"].append(float(max(ctoks.values(), key=lambda t: float(lg_r[t])) == ctoks[(1 - nat, "bmi")]))
     dir_a = dict(
         clean=round(float(np.mean(da["clean"])), 4), swap_slot=round(float(np.mean(da["swap_slot"])), 4),
@@ -102,7 +90,7 @@ def run_prefix_swaps(
         ids, [p0, p1] = runner.encode_chat_with_spans(pr, ["\n".join(r0.splitlines()[1:]), "\n".join(r1.splitlines()[1:])], assistant_prefix="The value is ")
         v0 = (pat["false_fields"]["diab"] if order == "person_first" else pat["own_fields"]["diab"]).split()[0]
         v1 = (pat["own_fields"]["diab"] if order == "person_first" else pat["false_fields"]["diab"]).split()[0]
-        t0, t1 = runner.tok.encode(v0, add_special_tokens=False)[0], runner.tok.encode(v1, add_special_tokens=False)[0]
+        t0, t1 = runner.tok_id(v0), runner.tok_id(v1)
         if not (p0 and p1) or t0 == t1:
             continue
         for alpha_s, bkt in [(0.0, b1_c), (-0.5, b1_e)]:
@@ -130,7 +118,7 @@ def run_prefix_swaps(
                 sh, fh = (0 if coef[0] >= 0 else 1), ("age" if coef[1] >= coef[2] else "bmi")
                 rp = prog.stage4_decode(prog.stage3_fetch(prog.stage2b_bind(prog.stage1_index(pr), set_slot=sh, set_field=fh)))
                 s0f, s1f = (pat["false_fields"], pat["own_fields"]) if order == "person_first" else (pat["own_fields"], pat["false_fields"])
-                t0, t1 = runner.tok.encode(s0f[fld].split()[0], add_special_tokens=False)[0], runner.tok.encode(s1f[fld].split()[0], add_special_tokens=False)[0]
+                t0, t1 = runner.tok_id(s0f[fld].split()[0]), runner.tok_id(s1f[fld].split()[0])
                 if t0 == t1:
                     continue
                 ms = 0 if float(out_m["logits"][t0]) >= float(out_m["logits"][t1]) else 1
@@ -138,7 +126,7 @@ def run_prefix_swaps(
                 b2_ckd.append(float(ps == ms and fh == fld)); b2_pm.append(float(coef[0])); b2_mm.append(float(out_m["logits"][t0] - out_m["logits"][t1]))
 
     q3_pats = [p for p in holdout_pats if p["false_fields"]["diab"] == "No" and p["own_fields"]["diab"] == "Yes"][:(6 if smoke else 20)]
-    tY, tN = runner.tok.encode("Yes", add_special_tokens=False)[0], runner.tok.encode("No", add_special_tokens=False)[0]
+    tY, tN = runner.tok_id("Yes"), runner.tok_id("No")
     q3_p, q3_m, q3_by = [], [], {"alice": [], "empty": [], "self": []}
     for pat in q3_pats:
         _, pb, ob = build_ckd_two_rec(pat, regime="false", labelled=False, order="person_first", use_3f=True)
@@ -157,7 +145,7 @@ def run_prefix_swaps(
     tom_p, tom_m, tom_inv = [], [], []
     for sc in (SCENARIOS_24[:6] if smoke else SCENARIOS_24):
         si, sv, v1, v2 = build_causaltom_pair(sc)
-        t1, t2 = runner.tok.encode(v1, add_special_tokens=False)[0], runner.tok.encode(v2, add_special_tokens=False)[0]
+        t1, t2 = runner.tok_id(v1), runner.tok_id(v2)
         for is_inv, stxt in [(True, si), (False, sv)]:
             out_m = runner.forward_one(runner.encode_chat(stxt), capture_q_heads=fetchers)
             ql = np.stack([out_m["captured_q"][lh] for lh in fetchers], axis=0).reshape(-1).astype(np.float64)
@@ -184,7 +172,7 @@ def run_prefix_swaps(
         l1 = [ln for ln in r1.splitlines() if f"({fld})" in ln][0]
         ids, [sp0, sp1] = runner.encode_chat_with_spans(pr, [l0, l1], assistant_prefix="The value is ")
         v0, v1 = l0.split(" is ", 1)[1].rstrip(".").split()[0], l1.split(" is ", 1)[1].rstrip(".").split()[0]
-        t0, t1 = runner.tok.encode(v0, add_special_tokens=False)[0], runner.tok.encode(v1, add_special_tokens=False)[0]
+        t0, t1 = runner.tok_id(v0), runner.tok_id(v1)
         if not (sp0 and sp1) or t0 == t1:
             continue
         s0 = [j for j in sp0 if v0.lower() in runner.tok.decode([ids[j]]).lower()] or sp0[-3:]
@@ -201,7 +189,7 @@ def run_prefix_swaps(
     b3t, b3tg, b3tm = [], [], []
     for sc in (SCENARIOS_24[:3] if smoke else SCENARIOS_24[:16]):
         si, sv, v1, v2 = build_causaltom_pair(sc)
-        t1, t2 = runner.tok.encode(v1, add_special_tokens=False)[0], runner.tok.encode(v2, add_special_tokens=False)[0]
+        t1, t2 = runner.tok_id(v1), runner.tok_id(v2)
         for stxt in (si, sv):
             ids = runner.encode_chat(stxt)
             toks = [runner.tok.decode([x]).lower() for x in ids]

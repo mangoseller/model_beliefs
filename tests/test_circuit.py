@@ -12,12 +12,12 @@ from circuit.datasets import (
     build_ckd_lookup_prompt, build_ckd_prob_prompt, build_nhanes_splits,
     load_role_swap_rows, SCENARIOS_24, STORIES_3STATE_8,
 )
-from circuit.fit_program import fit_clinical_scorer, fit_leakage_branch
+from circuit.fit_program import fit_leakage_branch
 from circuit.program import HW_SPECS, Qwen3Transcription
 from circuit.runner import (
     Qwen3Runner, bootstrap_ci, emp_lambda, make_dial_bias,
     make_norm_matched_random_vecs, make_q_inject, parse_prob_from_text,
-    sample_layer_matched_heads, to_logit,
+    sample_layer_matched_heads,
 )
 
 

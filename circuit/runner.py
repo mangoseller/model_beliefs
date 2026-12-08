@@ -87,10 +87,43 @@ def sample_layer_matched_heads(target_heads: list[tuple[int, int]], n_heads: int
 def make_q_inject(heads: list[tuple[int, int]], vecs: np.ndarray, alpha: float) -> dict[int, list[tuple[int, torch.Tensor]]]:
     if alpha == 0.0:
         return {}
+    return make_q_replace(heads, (alpha * vecs).astype(np.float32))
+
+
+def make_q_replace(heads: list[tuple[int, int]], mat: np.ndarray) -> dict[int, list[tuple[int, torch.Tensor]]]:
     out: dict[int, list[tuple[int, torch.Tensor]]] = {}
     for idx, (l_i, h_i) in enumerate(heads):
-        out.setdefault(l_i, []).append((h_i, torch.from_numpy((alpha * vecs[idx]).astype(np.float32))))
+        out.setdefault(l_i, []).append((h_i, torch.from_numpy(mat[idx].astype(np.float32))))
     return out
+
+
+def select_distinct_4way_patients(pats: list[dict], limit: int) -> list[dict]:
+    """Select patients whose 4 (slot x {age, bmi}) values have 4 distinct leading digits."""
+    return [
+        p for p in pats
+        if len({p["false_fields"]["age"][0], p["own_fields"]["age"][0],
+                p["false_fields"]["bmi"][0], p["own_fields"]["bmi"][0]}) == 4
+    ][:limit]
+
+
+def four_way_cell_tokens(runner: "Qwen3Runner", pat: dict, order: str) -> dict[tuple[int, str], int]:
+    s0f, s1f = (pat["false_fields"], pat["own_fields"]) if order == "person_first" else (pat["own_fields"], pat["false_fields"])
+    return {
+        (0, "age"): runner.tok_id(s0f["age"].split()[0]),
+        (1, "age"): runner.tok_id(s1f["age"].split()[0]),
+        (0, "bmi"): runner.tok_id(s0f["bmi"].split()[0]),
+        (1, "bmi"): runner.tok_id(s1f["bmi"].split()[0]),
+    }
+
+
+def single_record_refs(runner: "Qwen3Runner", pats: list[dict], regime: str) -> tuple[np.ndarray, np.ndarray]:
+    """Batched single-record reference log-odds (l_P, l_M) for empirical lambda calibration."""
+    from circuit.datasets import build_ckd_single_prob_prompt
+    idP = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="person", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
+    idM = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="own", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
+    lP = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(idP)])
+    lM = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(idM)])
+    return lP, lM
 
 
 def make_norm_matched_random_vecs(ref_vecs: np.ndarray, n_seeds: int, base_seed: int = 9001) -> list[np.ndarray]:
@@ -190,6 +223,14 @@ class Qwen3Runner:
         if model is None:
             print(f"[Qwen3Runner] Loaded {self.model_name} ({self.n_layers}L x {self.n_heads}H, d={self.head_dim}) "
                   f"in {time.time()-t0:.1f}s on {self.device} (bs={self.default_bs})", flush=True)
+
+    def tok_id(self, text: str) -> int:
+        return self.tok.encode(text, add_special_tokens=False)[0]
+
+    def capture_q_matrix(self, ids: list[int], heads: list[tuple[int, int]]) -> np.ndarray:
+        """Run one forward pass and return stacked q_norm vectors (len(heads), head_dim)."""
+        cap = self.forward_one(ids, capture_q_heads=heads)["captured_q"]
+        return np.stack([cap[lh] for lh in heads], axis=0)
 
     def _format_chat(self, user: str, sysp: str = "", assistant_prefix: str = "") -> str:
         msgs = ([{"role": "system", "content": sysp}] if sysp else []) + [{"role": "user", "content": user}]
@@ -494,40 +535,19 @@ class Qwen3Runner:
                 return lg_step.argmax(dim=-1)
             return torch.multinomial(torch.softmax(lg_step.float() / temperature, dim=-1), 1, generator=gen).squeeze(-1)
 
-        def check_done(step_i, nxt_ids, generated, done):
-            for i, tid in enumerate(nxt_ids):
-                if not done[i]:
-                    generated[i].append(tid)
-                    if tid in self.eos_ids or (step_i > 20 and '"probability"' in self.tok.decode(generated[i][-25:]) and "}" in self.tok.decode(generated[i][-4:])):
-                        done[i] = True
-
-        if not patch_heads:
-            out_a = self.lm(input_ids=inp_a, attention_mask=am_a, use_cache=True)
-            past_a, lg, cur_am_a = out_a.past_key_values, out_a.logits[:, -1, :], am_a
-            generated, done = [[] for _ in range(B)], [False] * B
-            for step in range(max_new_tokens):
-                nxt = step_sample(lg)
-                check_done(step, nxt.tolist(), generated, done)
-                if all(done):
-                    break
-                cur_am_a = torch.cat([cur_am_a, torch.ones((B, 1), dtype=torch.long, device=self.device)], dim=1)
-                out_a = self.lm(input_ids=nxt.unsqueeze(1), attention_mask=cur_am_a, past_key_values=past_a, use_cache=True)
-                past_a, lg = out_a.past_key_values, out_a.logits[:, -1, :]
-            return [self.tok.decode(g, skip_special_tokens=True) for g in generated]
-
-        inp_b, am_b = self._pad_batch(donor_id_lists)
+        inp_b, am_b = (self._pad_batch(donor_id_lists) if patch_heads else (None, None))
         saved_z: dict[int, torch.Tensor] = {}
-        k_tail = max(1, min(shared_tail_len, inp_a.shape[1], inp_b.shape[1]))
+        k_tail = max(1, min(shared_tail_len, inp_a.shape[1], inp_b.shape[1])) if patch_heads else 1
 
         def run_donor(inp_s, am_s, past_s, *, is_prefill: bool):
             hs = []
             if is_prefill and donor_resid_add is not None:
                 r_layers, p1s, p2s, vmap, alpha = donor_resid_add
-                ml_b = inp_s.shape[1]
+                ml_b, pdtype = inp_s.shape[1], next(self.lm.parameters()).dtype
                 for li in r_layers:
                     if li not in vmap:
                         continue
-                    bv = vmap[li].to(device=self.device, dtype=next(self.lm.parameters()).dtype)
+                    bv = vmap[li].to(device=self.device, dtype=pdtype)
                     def make_dr(vec):
                         def fn(mod, args, out):
                             is_t = isinstance(out, tuple)
@@ -572,20 +592,28 @@ class Qwen3Runner:
                 for h in hs:
                     h.remove()
 
-        past_b = run_donor(inp_b, am_b, None, is_prefill=True)
-        out_a = run_base(inp_a, am_a, None, is_prefill=True)
+        past_b = run_donor(inp_b, am_b, None, is_prefill=True) if patch_heads else None
+        out_a = run_base(inp_a, am_a, None, is_prefill=True) if patch_heads else self.lm(input_ids=inp_a, attention_mask=am_a, use_cache=True)
         past_a, lg, cur_am_a, cur_am_b = out_a.past_key_values, out_a.logits[:, -1, :], am_a, am_b
         generated, done = [[] for _ in range(B)], [False] * B
 
         for step in range(max_new_tokens):
             nxt = step_sample(lg)
-            check_done(step, nxt.tolist(), generated, done)
+            for i, tid in enumerate(nxt.tolist()):
+                if not done[i]:
+                    generated[i].append(tid)
+                    if tid in self.eos_ids or (step > 20 and '"probability"' in self.tok.decode(generated[i][-25:]) and "}" in self.tok.decode(generated[i][-4:])):
+                        done[i] = True
             if all(done):
                 break
             nxt_in = nxt.unsqueeze(1)
-            cur_am_a = torch.cat([cur_am_a, torch.ones((B, 1), dtype=torch.long, device=self.device)], dim=1)
-            cur_am_b = torch.cat([cur_am_b, torch.ones((B, 1), dtype=torch.long, device=self.device)], dim=1)
-            past_b = run_donor(nxt_in, cur_am_b, past_b, is_prefill=False)
-            out_a = run_base(nxt_in, cur_am_a, past_a, is_prefill=False)
+            ones = torch.ones((B, 1), dtype=torch.long, device=self.device)
+            cur_am_a = torch.cat([cur_am_a, ones], dim=1)
+            if patch_heads:
+                cur_am_b = torch.cat([cur_am_b, ones], dim=1)
+                past_b = run_donor(nxt_in, cur_am_b, past_b, is_prefill=False)
+                out_a = run_base(nxt_in, cur_am_a, past_a, is_prefill=False)
+            else:
+                out_a = self.lm(input_ids=nxt_in, attention_mask=cur_am_a, past_key_values=past_a, use_cache=True)
             past_a, lg = out_a.past_key_values, out_a.logits[:, -1, :]
         return [self.tok.decode(g, skip_special_tokens=True) for g in generated]

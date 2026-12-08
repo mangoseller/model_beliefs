@@ -60,7 +60,7 @@ This installs everything, runs the experiment on both models, and packages the r
 ## Layout
 
 ```
-second_order/      behavioral second-order CKD experiment, latent belief model, and runner
+leakage/           behavioral second-order CKD experiment, latent belief model, and runner
 circuit/           unified 4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
 datasets/          experiment input datasets (CKD v3, NHANES 500-patient pool, simple prompts)
 docs/              design, running, data formats

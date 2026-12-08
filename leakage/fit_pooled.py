@@ -31,10 +31,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from second_order.latent_model import FitConfig, ProbabilisticLatentModel, fit_model, likelihood_values
-from second_order import config as C
-from second_order.beliefs import clip_logit
-from second_order.responses import configured_specs
+from leakage.latent_model import FitConfig, ProbabilisticLatentModel, fit_model, likelihood_values
+from leakage import config as C
+from leakage.beliefs import clip_logit
+from leakage.responses import configured_specs
 
 QUADRATURE_POINTS = 128
 PROBABILITY_EPSILON = 1e-4
@@ -57,7 +57,7 @@ def new_model() -> ProbabilisticLatentModel:
 
 def groups(conditions: Sequence[str]) -> list[tuple[str, ...]]:
     """Fit groups (one per fit family) for the conditions present, in a stable order."""
-    from second_order.conditions import CONDITIONS, fit_family
+    from leakage.conditions import CONDITIONS, fit_family
 
     ordered = [c for c in CONDITIONS if c in set(conditions)]
     return [group for family in ("self", "person")

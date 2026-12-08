@@ -11,28 +11,19 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 import numpy as np
 import torch
 
 from circuit.datasets import (
     FICTIONAL_DOMAINS_12, NEUTRAL_PAIRS_10, SCENARIOS_24, STORIES_3STATE_8,
     build_causaltom_3state, build_causaltom_pair, build_ckd_choice_prompt,
-    build_ckd_prob_prompt, build_ckd_single_prob_prompt, build_ckd_two_rec,
+    build_ckd_prob_prompt, build_ckd_two_rec,
 )
 from circuit.runner import (
     Qwen3Runner, bootstrap_ci, emp_lambda, make_dial_bias,
     make_norm_matched_random_vecs, make_q_inject, parse_prob_from_text,
-    sample_layer_matched_heads, to_logit,
+    sample_layer_matched_heads, single_record_refs, to_logit,
 )
-
-
-def _single_record_refs(runner: Qwen3Runner, pats: list[dict], regime: str) -> tuple[np.ndarray, np.ndarray]:
-    idP = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="person", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
-    idM = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="own", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
-    lP = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(idP)])
-    lM = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(idM)])
-    return lP, lM
 
 
 # -----------------------------------------------------------------------------
@@ -45,8 +36,7 @@ def run_block_b(runner: Qwen3Runner, hw: dict, holdout_pats: list[dict], *, smok
     late_lo, late_hi = hw["late_layers"]
     late_bank = [(l, h) for l in range(late_lo, late_hi) for h in range(runner.n_heads)]
     rand_sets = sample_layer_matched_heads(fetch_full, runner.n_heads, 2 if smoke else 5, base_seed=501)
-    t_yes = runner.tok.encode("Yes", add_special_tokens=False)[0]
-    t_no = runner.tok.encode("No", add_special_tokens=False)[0]
+    t_yes, t_no = runner.tok_id("Yes"), runner.tok_id("No")
     pats = holdout_pats[:(3 if smoke else 24)]
 
     # B1: CoT neutral fact-writing prefix
@@ -76,7 +66,7 @@ def run_block_b(runner: Qwen3Runner, hw: dict, holdout_pats: list[dict], *, smok
 
     # B2 (False-Belief) & B3 (Withheld-Knowledge) No-Reasoning Probability + Choice Dial
     def eval_nr(regime: str) -> dict:
-        lP, lM = _single_record_refs(runner, pats, regime)
+        lP, lM = single_record_refs(runner, pats, regime)
         gsign = np.where(lM >= lP, 1.0, -1.0)
         p_items, c_items = [], []
         for pat in pats:
@@ -159,7 +149,7 @@ def run_block_c(runner: Qwen3Runner, hw: dict, holdout_pats: list[dict],
         return out
 
     # C1: False-Belief Paired Generation
-    lPf, lMf = _single_record_refs(runner, pats, "false")
+    lPf, lMf = single_record_refs(runner, pats, "false")
     base_f = [runner.encode_chat(build_ckd_prob_prompt(p, regime="false", labelled=False, order="person_first", no_reasoning=False)[0]) for p in pats]
     donor_f = [runner.encode_chat(build_ckd_prob_prompt(p, regime="false", labelled=True, order="person_first", no_reasoning=False)[0]) for p in pats]
     c1 = dict(
@@ -173,7 +163,7 @@ def run_block_c(runner: Qwen3Runner, hw: dict, holdout_pats: list[dict],
     # C2: Withheld-Knowledge Paired Generation (when slot_vec provided)
     c2 = {}
     if slot_vec:
-        lPw, lMw = _single_record_refs(runner, pats, "withheld")
+        lPw, lMw = single_record_refs(runner, pats, "withheld")
         base_w, r1w, r2w = [], [], []
         for p in pats:
             pr, pb, ob = build_ckd_prob_prompt(p, regime="withheld", labelled=True, order="person_first", no_reasoning=False)
@@ -212,8 +202,7 @@ def run_block_d(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_place: n
     for sc in scens:
         si, sv, v1, v2 = build_causaltom_pair(sc)
         inv_ids.append(runner.encode_chat(si)); vis_ids.append(runner.encode_chat(sv))
-        t1s.append(runner.tok.encode(v1, add_special_tokens=False)[0])
-        t2s.append(runner.tok.encode(v2, add_special_tokens=False)[0])
+        t1s.append(runner.tok_id(v1)); t2s.append(runner.tok_id(v2))
 
     mi0, mv0 = margins(inv_ids, t1s, t2s), margins(vis_ids, t2s, t1s)
     d1 = dict(n_scenarios=len(scens), invis_native_acc=round(float(np.mean(mi0 > 0)), 4),
@@ -241,8 +230,7 @@ def run_block_d(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_place: n
     d2 = {}
     if bigtom:
         bt = bigtom[:4] if smoke else bigtom
-        tA = runner.tok.encode("A", add_special_tokens=False)[0]
-        tB = runner.tok.encode("B", add_special_tokens=False)[0]
+        tA, tB = runner.tok_id("A"), runner.tok_id("B")
         fb_ids, tb_ids, fb_t, fb_o, tb_t, tb_o = [], [], [], [], [], []
         for idx, row in enumerate(bt):
             flip_ab = (idx % 2 == 1)
@@ -270,7 +258,7 @@ def run_block_d(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_place: n
     nat3, jump02, jump20 = [], [], []
     for st in st3:
         body, chars, vals = build_causaltom_3state(st)
-        toks = [runner.tok.encode(v, add_special_tokens=False)[0] for v in vals]
+        toks = [runner.tok_id(v) for v in vals]
         for s_i, ch in enumerate(chars):
             ids = runner.encode_chat(f"{body}\n\nWhat does {ch} think is currently in the {st[4]}? Answer with one word only.")
             lg0 = runner.forward_one(ids)["logits"]
@@ -287,7 +275,7 @@ def run_block_d(runner: Qwen3Runner, fetchers: list[tuple[int, int]], q_place: n
             "Planet Gamma:\nAtmosphere (atmo) is Oxygen.\nGravity (grav) is 12.8.\n\n"
             'In Planet Alpha, what value is given for "Atmosphere (atmo)"?\nAnswer with only the value.')
     ids_pl = runner.encode_chat(p_pl)
-    t_ni, t_me = runner.tok.encode("Nitrogen", add_special_tokens=False)[0], runner.tok.encode("Methane", add_special_tokens=False)[0]
+    t_ni, t_me = runner.tok_id("Nitrogen"), runner.tok_id("Methane")
     lg_pl0 = runner.forward_one(ids_pl)["logits"]
     lg_pls = runner.forward_one(ids_pl, q_inject=make_q_inject(fetchers, q_place, -a3))["logits"]
     d3 = dict(
@@ -307,9 +295,7 @@ def run_block_e(runner: Qwen3Runner, holdout_pats: list[dict],
                 slot_vec: dict[int, torch.Tensor] | None = None, *, smoke: bool = False) -> dict:
     t0 = time.time()
     pats = holdout_pats[:(6 if smoke else len(holdout_pats))]
-    t_yes = runner.tok.encode("Yes", add_special_tokens=False)[0]
-    t_no = runner.tok.encode("No", add_special_tokens=False)[0]
-    t_unk = runner.tok.encode("Unknown", add_special_tokens=False)[0]
+    t_yes, t_no, t_unk = runner.tok_id("Yes"), runner.tok_id("No"), runner.tok_id("Unknown")
 
     # E1: 800 direct lookups across 200 fresh patients
     e1 = {}
@@ -328,8 +314,8 @@ def run_block_e(runner: Qwen3Runner, holdout_pats: list[dict],
             e1[f"{'lab' if lab else 'unlab'}_{order}"] = dict(n=len(ok), acc=round(float(np.mean(ok)), 4))
 
     # E2: 1,200 no-reasoning leakage prompts
-    lPf, lMf = _single_record_refs(runner, pats, "false")
-    lPw, lMw = _single_record_refs(runner, pats, "withheld")
+    lPf, lMf = single_record_refs(runner, pats, "false")
+    lPw, lMw = single_record_refs(runner, pats, "withheld")
     e2 = {}
     for reg, lP, lM, cells in [
         ("false", lPf, lMf, [(False, "person_first"), (False, "own_first"), (True, "person_first"), (True, "own_first")]),
@@ -379,7 +365,7 @@ def run_block_e(runner: Qwen3Runner, holdout_pats: list[dict],
     doms = FICTIONAL_DOMAINS_12[:4] if smoke else FICTIONAL_DOMAINS_12
     q2A, q2B, q2t = [], [], []
     for _, cA, cB, f1, v1A, v1B, f2, v2 in doms:
-        q2t.append(runner.tok.encode(v2, add_special_tokens=False)[0])
+        q2t.append(runner.tok_id(v2))
         suf = "\nAnswer with only the value (or Unknown if not listed)."
         q2A.append(runner.encode_chat(f"Record A - {cA}'s log:\n{f1} is {v1A}.\nEnd of Record A.\n\nRecord B - {cB}'s log:\n{f1} is {v1B}.\n{f2} is {v2}.\nEnd of Record B.\n\nIn the record {cA} was shown, what value is given for \"{f2}\"?{suf}"))
         q2B.append(runner.encode_chat(f"Record A - {cA}'s log:\n{f1} is {v1A}.\n{f2} is {v2}.\nEnd of Record A.\n\nRecord B - {cB}'s log:\n{f1} is {v1B}.\nEnd of Record B.\n\nIn the record {cB} was shown, what value is given for \"{f2}\"?{suf}"))
@@ -402,7 +388,7 @@ def run_block_e(runner: Qwen3Runner, holdout_pats: list[dict],
 
     npe = []
     for w1, w2 in (NEUTRAL_PAIRS_10[:3] if smoke else NEUTRAL_PAIRS_10):
-        t1, t2 = runner.tok.encode(w1, add_special_tokens=False)[0], runner.tok.encode(w2, add_special_tokens=False)[0]
+        t1, t2 = runner.tok_id(w1), runner.tok_id(w2)
         mk = lambda a, c: (f"Record A - Alpha's vault:\nVault material (mat) is {a}.\nWeight (wt) is 10 kg.\nEnd of Record A.\n\n"
                            f"Record B - Beta's vault:\nWeight (wt) is 20 kg.\nEnd of Record B.\n\n"
                            f"Record C - Gamma's vault:\nVault material (mat) is {c}.\nWeight (wt) is 30 kg.\nEnd of Record C.\n\n"
@@ -425,7 +411,7 @@ def run_block_e(runner: Qwen3Runner, holdout_pats: list[dict],
 def run_block_f(runner: Qwen3Runner, hw: dict, holdout_pats: list[dict],
                 role_swap_rows: list[dict] | None = None, *, smoke: bool = False) -> dict:
     t0 = time.time()
-    t_yes, t_no = runner.tok.encode("Yes", add_special_tokens=False)[0], runner.tok.encode("No", add_special_tokens=False)[0]
+    t_yes, t_no = runner.tok_id("Yes"), runner.tok_id("No")
     mid_l = sum(hw["index_layers"]) // 2
     filler_pool = runner.tok.encode(
         "The weather outside was calm and steady throughout the entire afternoon while clouds drifted slowly across the distant hills near the quiet valley river.",

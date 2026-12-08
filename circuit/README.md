@@ -29,7 +29,7 @@ python -m circuit.cli --model qwen3_32b --stages all --out runs/circuit
 python -m circuit.cli --model qwen3_8b --stages discover,proofs,prefix --smoke
 
 # 3. Re-fit program.py scalar constants from behavioral beliefs parquet
-python -m circuit.fit_program --beliefs runs/second_order/beliefs.parquet --fit-ids fit_ids.json --out circuit/params.json
+python -m circuit.fit_program --beliefs runs/leakage/beliefs.parquet --fit-ids fit_ids.json --out circuit/params.json
 
 # 4. Run fast CPU unit tests (program logic + live HookSpec verification on tiny random Qwen3)
 python -m unittest tests.test_circuit

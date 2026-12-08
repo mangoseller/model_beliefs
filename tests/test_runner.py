@@ -10,13 +10,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 import torch
 
-from second_order import config as C
-from second_order import datasets as DS
-from second_order import freeze as F
-from second_order import tune as T
-from second_order.responses import score_answer
-from second_order.run_generation import FOLLOWUP, Item
-from second_order.runner import last_line
+from leakage import config as C
+from leakage import datasets as DS
+from leakage import freeze as F
+from leakage import tune as T
+from leakage.responses import score_answer
+from leakage.run_generation import FOLLOWUP, Item
+from leakage.runner import last_line
 
 
 def trial(tok_s: float, parse: float = 0.95, truncated: float = 0.0, seqs: int = 256, ok: bool = True) -> dict:
@@ -110,8 +110,8 @@ class AnswerScoring(unittest.TestCase):
 class AnchoredExport(unittest.TestCase):
     def test_withheld_decision_cannot_change_its_predictor(self):
         import pandas as pd
-        from second_order.latent_model import OutputSpec, ProbabilisticLatentModel
-        from second_order.fit_pooled import posteriors
+        from leakage.latent_model import OutputSpec, ProbabilisticLatentModel
+        from leakage.fit_pooled import posteriors
 
         specs = [OutputSpec("probability/normal", "probability"), OutputSpec("decision/normal", "binary"),
                  OutputSpec("decision/flip", "binary")]
@@ -124,9 +124,9 @@ class AnchoredExport(unittest.TestCase):
         np.testing.assert_allclose(post, posteriors(model, obs, batch_size=10))
 
     def test_roundtrip_reproduces_curves_and_distinguishes_cutoffs(self):
-        from second_order.latent_model import OutputSpec, restore_model
-        from second_order.fit_pooled import AnchoredLatentModel, parameter_frame
-        from second_order.responses import cutoff
+        from leakage.latent_model import OutputSpec, restore_model
+        from leakage.fit_pooled import AnchoredLatentModel, parameter_frame
+        from leakage.responses import cutoff
 
         specs = [OutputSpec("probability/normal", "probability"),
                  OutputSpec("threshold_0.5/normal", "binary", cutoff("threshold_0.5")),

@@ -1,10 +1,10 @@
 """Curse-of-knowledge analysis: the estimators per model, dataset, method, setting and reference.  No model calls.
 
-    python -m second_order.curse [--models qwen3_8b qwen3_14b] [--resamples 2000]
+    python -m leakage.curse [--models qwen3_8b qwen3_14b] [--resamples 2000]
 
 Writes ``outputs/curse/``:
 
-* ``estimates.csv``: ``leakage.estimate_with_points`` per model, dataset (``ckd``: latent and
+* ``estimates.csv``: ``estimators.estimate_with_points`` per model, dataset (``ckd``: latent and
   direct beliefs; ``bespoke``: direct) and case set.  Reference ``two_record`` (CKD: C
   against M and D, the headline) and ``single_record`` (C against M_single and D_single, as in the
   Methods).  Case sets: ``all``; ``comprehension_pass`` (CKD: patients whose C checks were
@@ -26,8 +26,6 @@ Writes ``outputs/curse/``:
   regressions, the decision cutoffs implied by each fit, and the screening decision
   against the latent belief (after the paper's Figures 5 and 3).
 * ``RESULTS.md``: the tables, the Camerer et al. reference w, and anomalies.
-
-Figures: ``python -m second_order.figures``.
 """
 
 from __future__ import annotations
@@ -38,13 +36,13 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from second_order import beliefs as BL
-from second_order import config as C
-from second_order import datasets as DS
-from second_order import leakage as L
-from second_order.conditions import CONDITIONS, SETTINGS, references
-from second_order.report import display, md_table
-from second_order.responses import accuracy_summary, responses_path
+from leakage import beliefs as BL
+from leakage import config as C
+from leakage import datasets as DS
+from leakage import estimators as L
+from leakage.conditions import CONDITIONS, SETTINGS, references
+from leakage.report import display, md_table
+from leakage.responses import accuracy_summary, responses_path
 
 OUT = C.RESULTS / "curse"
 METHODS = ("latent", "direct")
@@ -438,14 +436,14 @@ def write_results_md(models, tables: dict[str, pd.DataFrame]) -> None:
     est = tables["estimates"]
     w = float(C.load()["experiment"]["camerer_w"])
     parts = [f"# Curse of knowledge: results\n\nGenerated {dt.date.today().isoformat()} by "
-             "`python -m second_order.curse`; figures by `python -m second_order.figures`.  Numbers only; no "
+             "`python -m leakage.curse`; figures by `python -m leakage.figures`.  Numbers only; no "
              "interpretation.  Estimates with 95% paired bootstrap percentile intervals over patients (CKD) or "
              "items (bespoke); unavailable ratios carry a reason in estimates.csv.  Bespoke placebo items "
              "are excluded from the estimates.\n\n"
              f"Models: {', '.join(display(m) for m in models)}.  Reference: Camerer, Loewenstein and Weber (1989) "
              f"find w ≈ {w} for people (a weight on dollar values, not on log-odds).\n\n"]
     if est.empty:
-        parts.append("_(no estimates: run generation and `second_order.phase3` first)_\n")
+        parts.append("_(no estimates: run generation and `leakage.phase3` first)_\n")
     else:
         main = est[est.case_set == "all"]
         per, both = main[main.setting.isin(SETTINGS)], main[main.setting == "both"]

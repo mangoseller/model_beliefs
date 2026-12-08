@@ -1,14 +1,14 @@
 # Design
 
 How the code implements the Methods write-up on the two datasets in `datasets/`. Every
-setting is in [`second_order/config.yaml`](../second_order/config.yaml); the data are
+setting is in [`leakage/config.yaml`](../leakage/config.yaml); the data are
 described in [`data.md`](data.md).
 
 ## Conditions
 
 ### Prompt adjustments to the released data
 
-The loader (`second_order/datasets.py`) adjusts the released prompts in three ways. Each call
+The loader (`leakage/datasets.py`) adjusts the released prompts in three ways. Each call
 uses a fresh context.
 
 - **Verified chart (CKD, false setting).** Wherever the model has a chart, including the

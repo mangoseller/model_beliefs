@@ -76,10 +76,6 @@ def references(dataset: str) -> dict[str, tuple[str, str]]:
     return {"single_record": ("M", "D")}
 
 
-def primary_reference(dataset: str) -> str:
-    return "two_record" if dataset == "ckd" else "single_record"
-
-
 def fit_family(condition: str) -> str:
     """Conditions with identical instructions share one latent fit: "self" or "person"."""
     return CONDITIONS[condition].about

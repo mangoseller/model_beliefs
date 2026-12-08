@@ -5,13 +5,13 @@
 | Folder | In git | Contents |
 |---|---|---|
 | `datasets/ckd_second_order_v3/` | yes | Three prompt batteries and the patient metadata. [CKD file guide](ckd.md) |
+| `datasets/ckd_nhanes.json` | yes | Full 500-patient NHANES pool (source for the 200-patient strictly disjoint external holdout in `circuit/`) |
 | `datasets/second_order_simple_prompts.csv` | yes | The bespoke items |
-| `data/` | no | Downloaded and generated data: `release/` (the paper's results bundle, for reproducing the paper), `generation_cache/`, `responses/`, `latents/`, `beliefs/`, `activations/` |
-| `outputs/`, `figures/` | no | Tables, `curse/RESULTS.md`, figures |
-| `runs/` | no | One folder (and tarball) per `run_experiment.sh` run, holding its own `data/`, `outputs/` and `figures/` |
+| `data/` | no | Generated data: `generation_cache/`, `responses/`, `latents/`, `beliefs/`, `activations/` |
+| `outputs/` | no | Tables, `curse/RESULTS.md`, and `circuit/` JSON outputs |
+| `runs/` | no | One folder (and tarball) per `run_experiment.sh` run, holding its own `data/` and `outputs/` |
 
-`first_order/` is a separate toolkit with its own `datasets/`; the experiment does not
-read it. `SO_DATASETS_DIR` points the experiment at another copy of `datasets/`.
+`SO_DATASETS_DIR` points the experiment at another copy of `datasets/`.
 
 ## CKD: `ckd_second_order_v3`
 
@@ -42,7 +42,7 @@ record E. E_p withholds three fields; E_f alters two. Every column is read as a 
     or option also counts. It is decoded through the row's own options: 1 or 0 for
     screen/accept or not, 1 to 5 up the Likert and quintile scales.
   - **Checks and probes:** scored against `check_answer`.
-- **Integrity:** the runner checks the released prompts and patient assignments with `second_order.validate_ckd`.
+- **Integrity:** the runner checks the released prompts and patient assignments with `leakage.validate_ckd`.
 
 ## Bespoke: `second_order_simple_prompts.csv`
 
