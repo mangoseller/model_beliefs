@@ -224,7 +224,7 @@ def lookup(items: list[Item]) -> list[dict[str, Any] | None]:
 # Generation backends
 def sampling(model: str, dataset: str, output: str) -> dict[str, Any]:
     """Temperature, top-p, top-k, token limit and log-probabilities, overridable per model."""
-    from leakage.datasets import max_tokens
+    from datasets.datasets import max_tokens
 
     gen, mcfg = C.load()["generation"], C.model_config(model)
     return {"temperature": float(mcfg.get("temperature", gen["temperature"])),
@@ -440,7 +440,7 @@ def run(items: list[Item], *, label: str = "") -> dict:
 def experiment_items(model: str, dataset: str, case_ids: list[str], conditions: list[str] | None = None,
                      outputs: tuple[str, ...] | None = None, batteries=None) -> list[Item]:
     """Every prompt of a dataset for these cases, each run and sample of it."""
-    from leakage import datasets as DS
+    from datasets import datasets as DS
 
     frame = DS.rows(dataset, batteries)
     frame = frame[frame.case_id.isin(set(case_ids))]
@@ -458,7 +458,7 @@ def experiment_items(model: str, dataset: str, case_ids: list[str], conditions: 
 
 
 def followup_item(parent: Item, answer: str) -> Item:
-    from leakage import datasets as DS
+    from datasets import datasets as DS
     question = DS.row(parent.dataset, parent.case_id, parent.condition, parent.output)["comprehension_q"]
     chat = (("user", parent.prompt), ("assistant", answer or ""), ("user", question))
     return Item(parent.model, parent.case_id, parent.condition, FOLLOWUP, parent.replicate, question,
@@ -467,7 +467,7 @@ def followup_item(parent: Item, answer: str) -> Item:
 
 def followup_plan(model: str, dataset: str, case_ids: list[str]) -> list[tuple[Item, Item | None]]:
     """One entry per scheduled parent, in trial order. A missing or failed parent has no child yet."""
-    from leakage.datasets import COMPREHENSION_CONDITIONS
+    from datasets.datasets import COMPREHENSION_CONDITIONS
 
     if dataset != "bespoke":
         return []
@@ -491,7 +491,7 @@ def select_cases(n: int | str) -> list[str]:
     """CKD patients: all, or a seeded sample of ``n``."""
     import numpy as np
 
-    from leakage import datasets as DS
+    from datasets import datasets as DS
 
     ids = DS.case_ids("ckd")
     if n == "all":
@@ -505,7 +505,7 @@ def dataset_cases(dataset: str, cases: str | None = None) -> list[str]:
 
     An integer selects CKD patients only; the bespoke dataset runs every item unless a file of ids names some.
     """
-    from leakage import datasets as DS
+    from datasets import datasets as DS
 
     if cases and Path(cases).exists():
         wanted = set(Path(cases).read_text().split())

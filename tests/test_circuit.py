@@ -7,7 +7,7 @@ import pandas as pd
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from circuit.datasets import (
+from datasets.datasets import (
     REPO_ROOT, build_causaltom_3state, build_causaltom_pair,
     build_ckd_lookup_prompt, build_ckd_prob_prompt, build_nhanes_splits,
     load_role_swap_rows, SCENARIOS_24, STORIES_3STATE_8,

@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 
 
 def settings() -> dict:

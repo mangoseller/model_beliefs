@@ -174,7 +174,7 @@ def write_config(run: Run) -> dict:
 # Run stages
 def stage_fetch_data(run: Run, cfg: dict) -> None:
     from leakage import config as C
-    from leakage import datasets as DS
+    from datasets import datasets as DS
 
     patients = len(DS.case_ids("ckd"))
     run.manifest["datasets"] = {"ckd_patients": patients,

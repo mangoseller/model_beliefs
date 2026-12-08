@@ -38,7 +38,7 @@ import pandas as pd
 
 from leakage import beliefs as BL
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage import estimators as L
 from leakage.conditions import CONDITIONS, SETTINGS, references
 from leakage.report import display, md_table

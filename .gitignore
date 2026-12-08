@@ -21,3 +21,6 @@ __pycache__/
 *.egg-info/
 .ruff_cache/
 .DS_Store
+
+# local documentation (retained locally, not pushed)
+/docs/

@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage.beliefs import clip_logit
 from leakage.conditions import CONDITIONS
 

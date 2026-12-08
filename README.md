@@ -1,14 +1,15 @@
-# Second-order beliefs in language models
+# Second-order beliefs and lookup circuits in language models
 
-When a model reports what someone else believes, how much of its own private evidence leaks in?
-This repository measures that *curse of knowledge* in Qwen3 8B and 14B, building on Smolin and
-Wilder, *Beliefs and Behavior in Language Models*
-([arXiv:2609.07943](https://arxiv.org/abs/2609.07943)).
+When a model reports what someone else believes, how much of its own private evidence leaks in,
+and what internal circuit causes that leakage? This repository measures the *curse of knowledge*
+and mechanistically localizes, transcribes, and verifies the underlying 4-stage record-lookup and
+lookback circuit across **Qwen3 8B, 14B, and 32B**, building on Smolin and Wilder,
+*Beliefs and Behavior in Language Models* ([arXiv:2609.07943](https://arxiv.org/abs/2609.07943)).
 
-## The experiment
+## The behavioral experiment
 
 The model reads a patient's record. PERSON has a record of the same patient that is missing some
-fields.
+fields (partial) or has altered fields (false).
 
 | We ask the model | Condition | Example |
 | --- | --- | --- |
@@ -19,13 +20,8 @@ fields.
 | What PERSON thinks, if PERSON had the full record | D | 28% |
 
 **Leakage** $\lambda$ is where C falls between M and D in log-odds $\ell$: $0$ means the model
-kept its private evidence out of PERSON's belief, $1$ means it all leaked in. Here
-$\lambda = (\ell_C - \ell_M)/(\ell_D - \ell_M) \approx 0.84$; people score about $0.51$
-(Camerer, Loewenstein and Weber, 1989).
-
-![What λ, φ and τ measure](docs/curse_schematic.png)
-
-Across cases, with $x = \ell_A - \ell_B$ and $x'$ the same gap from a second, independent run:
+kept its private evidence out of PERSON's belief, $1$ means it all leaked in. Across cases, with
+$x = \ell_A - \ell_B$ and $x'$ from a second independent run:
 
 $$
 \lambda = \frac{\beta_C}{\beta_D}, \qquad
@@ -34,12 +30,7 @@ $$
 \tau = \frac{\beta_D - \beta_C}{\rho},
 $$
 
-where $\beta_C$ and $\beta_D$ are the slopes of $\ell_C - \ell_M$ and $\ell_D - \ell_M$ on $x$. $\rho$
-corrects for noise in $x$, $\varphi$ is how strongly PERSON's belief follows the evidence, and $\tau$
-is a theory-of-mind score.
-
-The study runs two settings, PERSON missing evidence and PERSON given altered evidence. The full
-design is in [`docs/design.md`](docs/design.md).
+where $\beta_C$ and $\beta_D$ are the slopes of $\ell_C - \ell_M$ and $\ell_D - \ell_M$ on $x$.
 
 ## Running it
 
@@ -47,23 +38,21 @@ On a Linux machine with an NVIDIA GPU:
 
 ```bash
 git clone https://github.com/mangoseller/model_beliefs && cd model_beliefs
-bash run_experiment.sh --smoke                                    # quick behavioral check
-nohup bash run_experiment.sh > run.out 2>&1 &                     # behavioral second-order run
-bash run_experiment.sh --circuit --models qwen3_8b qwen3_14b      # behavioral + circuit suite
-bash run_experiment.sh --circuit-only --model qwen3_32b --stages all  # circuit suite only (8B/14B/32B)
+bash run_experiment.sh --smoke                                       # quick behavioral check
+nohup bash run_experiment.sh > run.out 2>&1 &                        # behavioral leakage run
+bash run_experiment.sh --circuit --models qwen3_8b qwen3_14b         # behavioral + circuit suite
+bash run_experiment.sh --circuit-only --model qwen3_32b --stages all # circuit suite only (8B/14B/32B)
 ```
 
-This installs everything, runs the experiment on both models, and packages the results as
-`runs/<run_id>.tar.gz`. Start with `RUN_REPORT.md` inside it. Details are in
-[`docs/running.md`](docs/running.md).
+This installs dependencies, runs the selected stages, and packages results into
+`runs/<run_id>.tar.gz`. Run `bash run_experiment.sh --help` for all options.
 
 ## Layout
 
-```
-leakage/           behavioral second-order CKD experiment, latent belief model, and runner
-circuit/           unified 4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
-datasets/          experiment input datasets (CKD v3, NHANES 500-patient pool, simple prompts)
-docs/              design, running, data formats
+```text
+leakage/           behavioral second-order CKD experiment, latent belief model, estimators & runner
+circuit/           4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
+datasets/          unified dataset loader & prompt builders (datasets/datasets.py) + bundled inputs
 tests/             unit and end-to-end tests
 requirements/      pinned dependencies for run_experiment.sh
 ```

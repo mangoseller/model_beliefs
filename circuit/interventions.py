@@ -14,7 +14,7 @@ import time
 import numpy as np
 import torch
 
-from circuit.datasets import (
+from datasets.datasets import (
     FICTIONAL_DOMAINS_12, NEUTRAL_PAIRS_10, SCENARIOS_24, STORIES_3STATE_8,
     build_causaltom_3state, build_causaltom_pair, build_ckd_choice_prompt,
     build_ckd_prob_prompt, build_ckd_two_rec,

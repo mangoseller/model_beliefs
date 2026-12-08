@@ -6,54 +6,26 @@ and KV-cached dual-stream paired generation) into one minimal, testable engine.
 """
 from __future__ import annotations
 
-import math
-import re
 import time
-from typing import Callable
 import numpy as np
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from datasets.datasets import build_ckd_single_prob_prompt, parse_probability
+from leakage.beliefs import clip_logit
+from leakage.estimators import bootstrap_ci, emp_lambda
+
 
 # -----------------------------------------------------------------------------
-# Statistical & Vector Helpers
+# Statistical & Vector Helpers (reuses leakage.beliefs / estimators / datasets)
 # -----------------------------------------------------------------------------
 def to_logit(p: float) -> float:
-    pc = float(np.clip(p, 0.01, 0.99))
-    return math.log(pc / (1.0 - pc))
-
-
-def emp_lambda(l_c: np.ndarray, l_p: np.ndarray, l_m: np.ndarray) -> float:
-    """Reference-calibrated covariance ratio Cov(C - P, M - P) / Var(M - P)."""
-    g = np.asarray(l_m, dtype=np.float64) - np.asarray(l_p, dtype=np.float64)
-    s = np.asarray(l_c, dtype=np.float64) - np.asarray(l_p, dtype=np.float64)
-    if len(g) < 2:
-        return float("nan")
-    gc, sc = g - g.mean(), s - s.mean()
-    denom = float(np.dot(gc, gc))
-    return float(np.dot(sc, gc) / denom) if denom >= 1e-8 else float("nan")
-
-
-def bootstrap_ci(vals_fn: Callable[[np.ndarray], float], n_items: int,
-                 n_boot: int = 1000, seed: int = 2026) -> dict:
-    """Paired patient bootstrap 95% percentile CI."""
-    est = float(vals_fn(np.arange(n_items)))
-    if n_items < 3 or not math.isfinite(est):
-        return dict(est=round(est, 4) if math.isfinite(est) else None, ci=None, n=n_items)
-    rng = np.random.default_rng(seed)
-    draws = [v for _ in range(n_boot) if math.isfinite(v := float(vals_fn(rng.integers(0, n_items, size=n_items))))]
-    if not draws:
-        return dict(est=round(est, 4), ci=None, n=n_items)
-    lo, hi = np.percentile(draws, [2.5, 97.5])
-    return dict(est=round(est, 4), ci=[round(float(lo), 4), round(float(hi), 4)], n=n_items)
+    return float(clip_logit(p))
 
 
 def parse_prob_from_text(text: str) -> float | None:
-    m = re.search(r'"probability"\s*:\s*([0-9]*\.?[0-9]+)', text) or re.search(r"\b(0?\.\d+|1\.0)\b", text)
-    if not m:
-        return None
-    v = float(m.group(1))
-    return v / 100.0 if v > 1.0 else v
+    val, _ = parse_probability(text)
+    return val
 
 
 def pearson_r(a, b) -> float:
@@ -118,7 +90,6 @@ def four_way_cell_tokens(runner: "Qwen3Runner", pat: dict, order: str) -> dict[t
 
 def single_record_refs(runner: "Qwen3Runner", pats: list[dict], regime: str) -> tuple[np.ndarray, np.ndarray]:
     """Batched single-record reference log-odds (l_P, l_M) for empirical lambda calibration."""
-    from circuit.datasets import build_ckd_single_prob_prompt
     idP = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="person", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
     idM = [runner.encode_chat(build_ckd_single_prob_prompt(p, which="own", regime=regime), assistant_prefix='{"probability": 0.') for p in pats]
     lP = np.array([to_logit(runner.expected_prob_from_logits(x)[0]) for x in runner.batch_next_logits(idP)])

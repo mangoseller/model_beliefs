@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from circuit.causal_proofs import run_killer_tests, run_universality
-from circuit.datasets import build_nhanes_splits, load_bigtom_60, load_role_swap_rows
+from datasets.datasets import build_nhanes_splits, load_bigtom_60, load_role_swap_rows
 from circuit.discover import run_discovery
 from circuit.interventions import run_block_b, run_block_c, run_block_d, run_block_e, run_block_f
 from circuit.prefix_swap import capture_token_matrices, run_prefix_swaps

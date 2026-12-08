@@ -53,6 +53,31 @@ import pandas as pd
 
 from leakage.conditions import SETTINGS, references, setting_conditions
 
+def emp_lambda(l_c: np.ndarray, l_p: np.ndarray, l_m: np.ndarray) -> float:
+    """Reference-calibrated covariance ratio Cov(C - P, M - P) / Var(M - P)."""
+    g = np.asarray(l_m, dtype=np.float64) - np.asarray(l_p, dtype=np.float64)
+    s = np.asarray(l_c, dtype=np.float64) - np.asarray(l_p, dtype=np.float64)
+    if len(g) < 2:
+        return float("nan")
+    gc, sc = g - g.mean(), s - s.mean()
+    denom = float(np.dot(gc, gc))
+    return float(np.dot(sc, gc) / denom) if denom >= 1e-8 else float("nan")
+
+
+def bootstrap_ci(vals_fn: Callable[[np.ndarray], float], n_items: int,
+                 n_boot: int = 1000, seed: int = 2026) -> dict:
+    """Paired patient bootstrap 95% percentile CI."""
+    est = float(vals_fn(np.arange(n_items)))
+    if n_items < 3 or not np.isfinite(est):
+        return dict(est=round(est, 4) if np.isfinite(est) else None, ci=None, n=n_items)
+    rng = np.random.default_rng(seed)
+    draws = [v for _ in range(n_boot) if np.isfinite(v := float(vals_fn(rng.integers(0, n_items, size=n_items))))]
+    if not draws:
+        return dict(est=round(est, 4), ci=None, n=n_items)
+    lo, hi = np.percentile(draws, [2.5, 97.5])
+    return dict(est=round(est, 4), ci=[round(float(lo), 4), round(float(hi), 4)], n=n_items)
+
+
 # Ratio statistic -> the denominator whose interval must exclude 0.
 DENOMINATOR = {
     "mean_position": "mean_D_minus_M",

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage import run_generation as G
 from leakage import synthetic as S
 from leakage.responses import comprehension, visible_text

@@ -15,7 +15,7 @@ import time
 import numpy as np
 import torch
 
-from circuit.datasets import SCENARIOS_24, build_causaltom_pair, build_ckd_lookup_prompt, build_ckd_two_rec
+from datasets.datasets import SCENARIOS_24, build_causaltom_pair, build_ckd_lookup_prompt, build_ckd_two_rec
 from circuit.program import KeyBlock, Qwen3Transcription, Registers
 from circuit.runner import (
     Qwen3Runner, four_way_cell_tokens, make_bar_dict, make_q_inject,

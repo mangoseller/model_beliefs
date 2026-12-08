@@ -6,7 +6,7 @@ import hashlib
 from itertools import groupby
 import re
 
-from leakage.datasets import ckd_dir
+from datasets.datasets import ckd_dir
 
 FIELDS = dict(age="age", htn="hypertension", diab="diabetes", cvd="cardiovascular disease",
               bmi="body mass index", sex="sex", edu="education level", smkstat="smoking status",

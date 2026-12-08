@@ -26,7 +26,7 @@ import pandas as pd
 
 from leakage.latent_model import OutputSpec
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage.conditions import CONDITIONS
 from leakage.run_generation import FOLLOWUP, Item, experiment_items, followup_plan, lookup
 

@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage import freeze as F
 from leakage import tune as T
 from leakage.responses import score_answer

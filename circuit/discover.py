@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from circuit.datasets import (
+from datasets.datasets import (
     build_ckd_choice_prompt, build_ckd_lookup_prompt,
     build_ckd_prob_prompt, build_ckd_two_rec,
 )

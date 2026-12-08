@@ -23,7 +23,7 @@ import pandas as pd
 
 from leakage import beliefs as BL
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage.fit_pooled import anchor_check, fit_all
 from leakage.responses import checks, collect, comprehension, matrix, retention
 from leakage.run_generation import dataset_cases

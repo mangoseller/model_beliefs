@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage.conditions import CONDITIONS, setting_conditions
 
 CKD = DS.rows("ckd", list(DS.CKD_FILES))

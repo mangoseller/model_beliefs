@@ -25,7 +25,7 @@ import pandas as pd
 
 from leakage.latent_model import FitConfig
 from leakage import config as C
-from leakage import datasets as DS
+from datasets import datasets as DS
 from leakage import estimators
 from leakage.conditions import CONDITIONS, SETTINGS, references
 from leakage.fit_pooled import PROBABILITY_EPSILON, QUADRATURE_POINTS
