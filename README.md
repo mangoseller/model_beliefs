@@ -58,7 +58,8 @@ This installs everything, runs the experiment on both models, and packages the r
 ## Layout
 
 ```
-second_order/      the experiment, and its config.yaml
+second_order/      the behavioral second-order experiment, and its config.yaml
+circuit/           unified 4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
 datasets/          the experiment's input data
 latent_beliefs/    the paper's replication package (latent_beliefs/README.md)
 first_order/       first-order belief readouts on small models (first_order/README.md)
