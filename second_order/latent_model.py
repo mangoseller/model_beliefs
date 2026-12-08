@@ -755,3 +755,12 @@ def restore_cell(
         response_curve=str(metadata["response_curve"]),
         spline_knot_probabilities=metadata["spline_knot_probabilities"],
     )
+
+
+def likelihood_values(frame: pd.DataFrame, specs: Sequence[OutputSpec]) -> np.ndarray:
+    """[case, output] matrix of likelihood-scale values (NaN = missing)."""
+    columns = [spec.observation_column or spec.name for spec in specs]
+    missing = [column for column in columns if column not in frame]
+    if missing:
+        raise ValueError(f"dataset is missing likelihood columns: {', '.join(missing)}")
+    return frame[columns].to_numpy(dtype=float)

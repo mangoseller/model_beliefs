@@ -31,8 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from latent_beliefs.latent.domains import likelihood_values
-from latent_beliefs.latent.model import FitConfig, ProbabilisticLatentModel, fit_model
+from second_order.latent_model import FitConfig, ProbabilisticLatentModel, fit_model, likelihood_values
 from second_order import config as C
 from second_order.beliefs import clip_logit
 from second_order.responses import configured_specs

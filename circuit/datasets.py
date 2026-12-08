@@ -1,7 +1,7 @@
 """Canonical dataset splits and prompt builders for 8B, 14B, and 32B circuit verification.
 
 Builds strictly zero-leakage NHANES patient splits directly from the repository's own files:
-  - `first_order/datasets/ckd_nhanes.json` (500 real NHANES 2017-2018 patients)
+  - `datasets/ckd_nhanes.json` (500 real NHANES 2017-2018 patients)
   - `datasets/ckd_second_order_v3/patients.csv` (the 150 v3 development patients)
   - `datasets/ckd_second_order_v3/ckd_second_order_v3_role_swap.csv` (role-swap OOD prompts)
 
@@ -176,7 +176,7 @@ def _pack_patients(cases: list[dict], seed_offset: int = 0) -> list[dict]:
 
 
 def build_nhanes_splits(
-    nhanes_json: Path = REPO_ROOT / "first_order/datasets/ckd_nhanes.json",
+    nhanes_json: Path = REPO_ROOT / "datasets/ckd_nhanes.json",
     v3_patients_csv: Path = REPO_ROOT / "datasets/ckd_second_order_v3/patients.csv",
     seed: int = 20261208,
 ) -> tuple[list[dict], list[dict]]:

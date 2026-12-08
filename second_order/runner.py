@@ -8,29 +8,19 @@ Launched by ``run_experiment.sh`` (which installs the dependencies first):
 
 Stages, in order (``--stages`` runs a subset, ``--skip`` leaves some out):
 
-1. ``fetch_data``: the Smolin & Wilder results bundle from Zenodo (for the ``paper`` stage),
-   checked against Zenodo's MD5 and the bundle manifest. Loads the experiment datasets.
+1. ``fetch_data``: verifies and loads the bundled experiment datasets.
 2. ``fetch_models``: downloads each local model's weights, tokenizer and config from the
-   Hugging Face Hub and pins the exact snapshot (commit hash) in the run's config, so vLLM
-   loads exactly those files (offline from then on).
+   Hugging Face Hub and pins the exact snapshot (commit hash) in the run's config.
 3. ``checks``: unit tests, the CKD dataset's own validator, the GPU and disk.
-4. ``paper``: ``latent_beliefs/reproduce.sh analysis`` (the original paper's figures and
-   tables) and a comparison with the paper's CKD numbers (``latent_beliefs/baseline_ckd.csv``).
-5. ``tune``: a smoke test and inference tuning per model (``second_order.tune``): a sample
-   of real calls under a few vLLM engine settings, the fastest kept in the run's config;
-   stops the run if the answers do not parse or are truncated.
-6. ``generate``: every condition, run, sample and comprehension follow-up per model
-   (``run_generation``, with a progress bar).  Each model's parsing and CPU latent fits
-   (``phase3``) start in the background as soon as its generation ends.
-7. ``activations``: residual-stream activations at three positions and every layer, for
-   the probability answers (``second_order.freeze``), on the GPU while the fits run.
-8. ``fits``: waits for the background fits (or runs them, on a resumed run).
-9. ``analyze``: ``second_order.curse`` (estimates, checks, tables) and ``second_order.figures``.
-10. ``report``: ``RUN_REPORT.md`` and ``record/`` (every constant, the estimator, the
-    environment, the model snapshots, the tuning, the data provenance, usage, example prompts).
-11. ``package``: ``runs/<run_id>.tar.gz`` with everything except the model weights, the
-    activations and files rebuilt from the bundle; ``runs/<run_id>_activations.tar`` holds
-    the activations.
+4. ``tune``: a smoke test and inference tuning per model (``second_order.tune``).
+5. ``generate``: every condition, run, sample and comprehension follow-up per model.
+6. ``activations``: residual-stream activations at three positions and every layer.
+7. ``fits``: waits for the background latent fits (``second_order.phase3``).
+8. ``analyze``: ``second_order.curse`` (estimates, checks, tables).
+9. ``circuit`` (optional, ``--circuit``): unified 4-stage lookup, leakage & lookback
+   verification suite (``circuit.cli``) across Qwen3 8B, 14B, and 32B.
+10. ``report``: ``RUN_REPORT.md`` and ``record/``.
+11. ``package``: ``runs/<run_id>.tar.gz`` (and ``runs/<run_id>_activations.tar``).
 
 Everything a run writes is under ``runs/<run_id>/``: ``config.yaml`` (the exact settings
 used), ``data/`` (generation cache, responses, latents, beliefs), ``outputs/`` (tables and
@@ -58,16 +48,17 @@ from pathlib import Path
 
 import yaml
 
-from latent_beliefs.release import sha256
-
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
 DEFAULT_MODELS = ("qwen3_8b", "qwen3_14b")
-ZENODO_RECORD = "23350428"
-ZENODO_FILE = "llm_beliefs_replication_results.tar.gz"
 MODEL_FILES = ["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja", "*.py", "*.tiktoken", "LICENSE*"]
-EXCLUDE_FROM_TARBALL = ("paper/prompts", "paper/parsed", "paper/sources", "data/activations")
+EXCLUDE_FROM_TARBALL = ("data/activations",)
 SO_ENV = ("SO_CONFIG", "SO_DATA_DIR", "SO_RESULTS_DIR", "SO_FIGURES_DIR", "SO_DATASETS_DIR")
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 # Run state
@@ -76,7 +67,7 @@ class Run:
         self.args = args
         self.id = args.run_id or dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ("-smoke" if args.smoke else "")
         self.dir = RUNS / self.id
-        for sub in ("logs", "record", "data", "outputs", "figures", "paper"):
+        for sub in ("logs", "record", "data", "outputs"):
             (self.dir / sub).mkdir(parents=True, exist_ok=True)
         self.fits: list[tuple[str, subprocess.Popen]] = []  # background phase3 jobs of this invocation
         self.heartbeat: Heartbeat | None = None
@@ -163,7 +154,8 @@ def write_config(run: Run) -> dict:
     cfg = yaml.safe_load((ROOT / "second_order" / "config.yaml").read_text())
     args = run.args
     profile = {key: (getattr(args, key, None) if getattr(args, key, None) is not None else not getattr(args, "core", False))
-               for key in ("paper", "activations", "extra_batteries")}
+               for key in ("activations", "extra_batteries")}
+    profile["circuit"] = bool(getattr(args, "circuit", False) or (args.stages and "circuit" in args.stages))
     cfg["run_profile"] = profile
     if not profile["extra_batteries"]:
         cfg["datasets"]["ckd"]["batteries"] = ["main"]
@@ -180,47 +172,7 @@ def write_config(run: Run) -> dict:
 
 
 # Run stages
-def md5sum(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "md5").hexdigest()
-
-
-def fetch_paper_data(run: Run) -> None:
-    release = ROOT / "data" / "release"
-    if not (release / "MANIFEST.sha256").exists():
-        import requests
-
-        meta = requests.get(f"https://zenodo.org/api/records/{ZENODO_RECORD}", timeout=60).json()
-        entry = next(f for f in meta["files"] if f["key"] == ZENODO_FILE)
-        expected = entry["checksum"].split(":")[1]
-        target = ROOT / "data" / "downloads" / ZENODO_FILE
-        target.parent.mkdir(parents=True, exist_ok=True)
-        md5 = md5sum(target) if target.exists() else None
-        if md5 != expected:
-            from tqdm import tqdm
-
-            run.log(f"downloading the results bundle ({entry['size'] / 1e6:.0f} MB) from Zenodo")
-            with requests.get(entry["links"]["self"], stream=True, timeout=600) as r, \
-                    tqdm(total=entry["size"], unit="B", unit_scale=True, desc="Zenodo bundle",
-                         mininterval=float(run.env["SO_PROGRESS_INTERVAL"])) as bar:
-                r.raise_for_status()
-                with target.open("wb") as handle:
-                    for chunk in r.iter_content(1 << 20):
-                        handle.write(chunk)
-                        bar.update(len(chunk))
-            md5 = md5sum(target)
-        if md5 != expected:
-            raise RuntimeError(f"Zenodo bundle MD5 {md5} does not match {entry['checksum']}")
-        with tarfile.open(target) as archive:
-            archive.extractall(ROOT)
-        run.manifest["zenodo"] = {"record": ZENODO_RECORD, "file": ZENODO_FILE, "md5": md5}
-    run.sh([sys.executable, "-m", "latent_beliefs.release", "verify"], "fetch_data")
-    run.manifest["release_manifest_sha256"] = sha256(release / "MANIFEST.sha256")
-
-
 def stage_fetch_data(run: Run, cfg: dict) -> None:
-    if cfg.get("run_profile", {}).get("paper", True) and "paper" not in run.args.skip:
-        fetch_paper_data(run)
     from second_order import config as C
     from second_order import datasets as DS
 
@@ -260,7 +212,7 @@ def stage_fetch_models(run: Run, cfg: dict) -> None:
 def stage_checks(run: Run, cfg: dict) -> None:
     clean = {k: v for k, v in run.env.items() if k not in SO_ENV}  # the tests use the repository config
     run.sh([sys.executable, "-m", "unittest", "tests.test_datasets", "tests.test_leakage",
-            "tests.test_generation", "tests.test_runner"], "checks", env=clean)
+            "tests.test_generation", "tests.test_runner", "tests.test_circuit"], "checks", env=clean)
     code = run.py("second_order.validate_ckd", log="ckd_validate", check=False)
     run.manifest.setdefault("datasets", {})["ckd_validator"] = "passed" if code == 0 else f"failed ({code})"
     if code:
@@ -281,23 +233,32 @@ def stage_checks(run: Run, cfg: dict) -> None:
         run.log(f"WARNING: only {free:.0f} GB of disk free; a full run needs about 120 GB including the weights")
 
 
-def stage_paper(run: Run, cfg: dict) -> None:
-    env = dict(run.env, LB_BUILD_DIR=str(run.dir / "paper"), PYTHON=sys.executable,
-               WORKERS=str(max(1, min(8, (os.cpu_count() or 2) - 1))))
-    run.sh(["bash", "latent_beliefs/reproduce.sh", "analysis"], "paper", env=env, echo=True)
-    import pandas as pd
+def stage_circuit(run: Run, cfg: dict) -> None:
+    """Optional unified 4-stage circuit discovery, causal proofs & prefix-swap suite (8B/14B/32B)."""
+    from circuit.program import HW_SPECS
 
-    ref = pd.read_csv(ROOT / "latent_beliefs" / "baseline_ckd.csv")
-    new = pd.read_csv(run.dir / "paper" / "evaluation" / "reciprocal" / "model_summary.csv")
-    merged = ref.merge(new[new.domain == "ckd"], on=["model_key", "condition"], suffixes=("_paper", "_rerun"))
-    summary = {}
-    for metric in [c for c in ref.columns if c.startswith(("mean_c_index", "pooled_r2"))]:
-        diff = (merged[f"{metric}_paper"] - merged[f"{metric}_rerun"]).abs()
-        merged[f"{metric}_absdiff"] = diff
-        summary[metric] = {"max_abs_diff": float(diff.max()), "exact_rows": int((diff < 1e-12).sum()),
-                           "rows": int(len(diff))}
-    merged.to_csv(run.dir / "record" / "paper_baseline_comparison.csv", index=False)
-    run.manifest["paper_reproduction"] = summary
+    c_models = run.args.circuit_models or [m for m in run.args.models if m in HW_SPECS]
+    if not c_models:
+        run.log("circuit: no supported Qwen3 models selected; skipping")
+        return
+    out_root = run.dir / "outputs" / "circuit"
+    failures = []
+    for model in c_models:
+        cmd_args = ["--model", model, "--stages", run.args.circuit_stages, "--out", str(out_root)]
+        if run.args.smoke:
+            cmd_args.append("--smoke")
+        if run.args.bigtom:
+            cmd_args.extend(["--bigtom", str(run.args.bigtom)])
+        started = time.time()
+        code = run.py("circuit.cli", *cmd_args, log=f"circuit_{model}", check=False, echo=True)
+        run.manifest.setdefault("circuit", {})[model] = {
+            "exit_code": code, "stages": run.args.circuit_stages,
+            "minutes": round((time.time() - started) / 60, 1),
+        }
+        if code:
+            failures.append(f"circuit for {model} exited with {code}")
+    if failures:
+        raise RuntimeError("; ".join(failures))
 
 
 def last_line(path: Path, marker: str) -> str:
@@ -452,7 +413,6 @@ def stage_analyze(run: Run, cfg: dict) -> None:
         raise RuntimeError("no model has beliefs to analyse")
     run.py("second_order.curse", "--models", *done, "--resamples", str(cfg["analysis"]["bootstrap_resamples"]),
            log="analyze")
-    run.py("second_order.figures", log="analyze")
     import pandas as pd
 
     est = pd.read_csv(run.dir / "outputs" / "curse" / "estimates.csv")
@@ -515,25 +475,26 @@ def stage_package(run: Run, cfg: dict) -> None:
 
 STAGE_FUNCTIONS = {
     "fetch_data": stage_fetch_data, "fetch_models": stage_fetch_models, "checks": stage_checks,
-    "paper": stage_paper, "tune": stage_tune, "generate": stage_generate, "activations": stage_activations,
-    "fits": stage_fits, "analyze": stage_analyze, "report": stage_report, "package": stage_package,
+    "tune": stage_tune, "generate": stage_generate, "activations": stage_activations,
+    "fits": stage_fits, "analyze": stage_analyze, "circuit": stage_circuit,
+    "report": stage_report, "package": stage_package,
 }
 STAGES = tuple(STAGE_FUNCTIONS)
-# Run even after a failed stage: collect background fits, analyse whatever finished, report, package.
 ALWAYS_RUN = ("fits", "analyze", "report", "package")
-# On a resumed run, skipped when they already succeeded (unless named in --stages): slow, and redone
-# identically (the tuned engine settings are already in the run's config).
-ONCE = ("paper", "tune")
+ONCE = ("tune",)
 
 
 # Command-line entry point
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    parser.add_argument("--core", action="store_true", help="run the main experiment without paper replication, extra CKD batteries or activation capture")
-    for option in ("paper", "activations", "extra-batteries"):
+    parser.add_argument("--core", action="store_true", help="run the main experiment without extra CKD batteries or activation capture")
+    for option in ("activations", "extra-batteries", "circuit"):
         parser.add_argument("--" + option, action=argparse.BooleanOptionalAction, default=None,
                             help="override this component for a new run")
+    parser.add_argument("--circuit-models", nargs="+", default=None, help="models for the circuit stage (default: Qwen3 models in --models)")
+    parser.add_argument("--circuit-stages", default="all", help="comma-separated circuit.cli stages (default: all)")
+    parser.add_argument("--bigtom", default=None, help="optional path to BigToM CSV/JSON for circuit block_d & universality")
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS))
     parser.add_argument("--run-id", default=None, help="resume this run (runs/<run_id>)")
     parser.add_argument("--stages", nargs="+", choices=STAGES, default=None, help="default: all")

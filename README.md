@@ -47,8 +47,10 @@ On a Linux machine with an NVIDIA GPU:
 
 ```bash
 git clone https://github.com/mangoseller/model_beliefs && cd model_beliefs
-bash run_experiment.sh --smoke                    # quick check
-nohup bash run_experiment.sh > run.out 2>&1 &     # the full run
+bash run_experiment.sh --smoke                                    # quick behavioral check
+nohup bash run_experiment.sh > run.out 2>&1 &                     # behavioral second-order run
+bash run_experiment.sh --circuit --models qwen3_8b qwen3_14b      # behavioral + circuit suite
+bash run_experiment.sh --circuit-only --model qwen3_32b --stages all  # circuit suite only (8B/14B/32B)
 ```
 
 This installs everything, runs the experiment on both models, and packages the results as
@@ -58,11 +60,9 @@ This installs everything, runs the experiment on both models, and packages the r
 ## Layout
 
 ```
-second_order/      the behavioral second-order experiment, and its config.yaml
+second_order/      behavioral second-order CKD experiment, latent belief model, and runner
 circuit/           unified 4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
-datasets/          the experiment's input data
-latent_beliefs/    the paper's replication package (latent_beliefs/README.md)
-first_order/       first-order belief readouts on small models (first_order/README.md)
+datasets/          experiment input datasets (CKD v3, NHANES 500-patient pool, simple prompts)
 docs/              design, running, data formats
 tests/             unit and end-to-end tests
 requirements/      pinned dependencies for run_experiment.sh

@@ -2,11 +2,13 @@
 # Run the whole curse-of-knowledge experiment on a fresh GPU instance (e.g. vast.ai) and package it.
 #
 #   git clone https://github.com/mangoseller/model_beliefs && cd model_beliefs
-#   nohup bash run_experiment.sh > run.out 2>&1 &      # everything; then download runs/<run_id>.tar.gz
-#   bash run_experiment.sh --core --no-install-agents  # main experiment only, skip coding-agent installation
-#   bash run_experiment.sh --smoke                     # 20 CKD cases, 3 samples: a quick full check first
-#   bash run_experiment.sh --run-id <run_id>           # resume an interrupted run (nothing is regenerated)
-#   bash run_experiment.sh --help                      # every option (second_order/runner.py)
+#   nohup bash run_experiment.sh > run.out 2>&1 &               # behavioral second-order run
+#   bash run_experiment.sh --circuit --models qwen3_8b qwen3_14b # behavioral + unified circuit suite
+#   bash run_experiment.sh --circuit-only --model qwen3_32b --stages all  # circuit suite only (8B/14B/32B)
+#   bash run_experiment.sh --core --no-install-agents           # main experiment only, skip coding-agent install
+#   bash run_experiment.sh --smoke                              # 20 CKD cases, 3 samples: quick full check
+#   bash run_experiment.sh --run-id <run_id>                    # resume an interrupted run
+#   bash run_experiment.sh --help                               # every option (second_order/runner.py)
 #
 # Needs: Linux, an NVIDIA GPU with CUDA 12 drivers (48 GB or more runs Qwen3 14B in bf16 comfortably;
 # 24 GB is enough for Qwen3 8B alone), about 120 GB of free disk, internet access.
@@ -43,11 +45,13 @@ install_agent_clis() {
   echo "installed: claude $(claude --version | head -1); codex $(codex --version | head -1)"
 }
 
+CIRCUIT_ONLY=0
 runner_args=()
 for arg in "$@"; do
     case "$arg" in
         --install-agents) INSTALL_AGENTS=1 ;;
         --no-install-agents) INSTALL_AGENTS=0 ;;
+        --circuit-only) CIRCUIT_ONLY=1 ;;
         *) runner_args+=("$arg") ;;
     esac
 done
@@ -77,4 +81,7 @@ fi
 
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export TOKENIZERS_PARALLELISM=false
+if [ "$CIRCUIT_ONLY" = 1 ]; then
+  exec "$VENV/bin/python" -m circuit.cli "$@"
+fi
 exec "$VENV/bin/python" -m second_order.runner "$@"

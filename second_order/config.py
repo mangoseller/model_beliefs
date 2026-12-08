@@ -15,9 +15,7 @@ from typing import Any
 
 import yaml
 
-from latent_beliefs.config import PACKAGE_ROOT
-
-ROOT = PACKAGE_ROOT
+ROOT = Path(__file__).resolve().parents[1]
 BUNDLED_CONFIG = Path(__file__).with_name("config.yaml")
 CONFIG_PATH = Path(os.environ.get("SO_CONFIG", BUNDLED_CONFIG))
 DATA = Path(os.environ.get("SO_DATA_DIR", ROOT / "data"))

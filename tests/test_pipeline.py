@@ -39,8 +39,7 @@ class SyntheticPipeline(unittest.TestCase):
                "PYTHONPATH": str(ROOT)}
         steps = [["second_order.run_generation", "--model", "synthetic", "--cases", "100"],
                  ["second_order.phase3", "--model", "synthetic", "--cases", "100"],
-                 ["second_order.curse", "--models", "synthetic", "--resamples", "100"],
-                 ["second_order.figures"]]
+                 ["second_order.curse", "--models", "synthetic", "--resamples", "100"]]
         for step in steps:
             done = subprocess.run([sys.executable, "-m", *step], cwd=ROOT, env=env, capture_output=True, text=True)
             if done.returncode:
@@ -107,14 +106,11 @@ class SyntheticPipeline(unittest.TestCase):
         own = bayes[(bayes.beliefs == "own") & (bayes.condition == "all")].iloc[0]
         self.assertAlmostEqual(own.slope_on_bayes, 1.0, delta=0.15)  # the simulated model is Bayesian
 
-    def test_report_figures_and_retention(self):
+    def test_report_and_retention(self):
         text = (self.results / "RESULTS.md").read_text()
         for heading in ("Leakage and theory of mind", "shared by the settings", "sicker against healthier",
                         "role swaps", "placebo", "report-assignment control", "Anomalies"):
             self.assertIn(heading, text)
-        for name in ("curse_estimates", "curse_scatter", "curse_decomposition", "curse_decision_curves",
-                     "curse_thresholds", "curse_bayes"):
-            self.assertTrue((self.figures / f"{name}.png").exists(), name)
         ret = pd.read_csv(self.results / "retention.csv")
         # Only the planted failures (1% of responses) are lost: counted, never imputed.
         rate = ret.parse_failures.sum() / ret.responses.sum()
