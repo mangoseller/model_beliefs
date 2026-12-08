@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,41 +10,19 @@ from unittest.mock import Mock, patch
 import numpy as np
 import torch
 
-from belief_leakage import config as C
-from belief_leakage import datasets as DS
-from belief_leakage import freeze as F
-from belief_leakage import tune as T
-from belief_leakage.responses import score_answer
-from belief_leakage.run_generation import FOLLOWUP, Item
-from belief_leakage.runner import last_line
-from tests.support import ROOT
+from leakage import config as C
+from datasets import datasets as DS
+from leakage import freeze as F
+from leakage import tune as T
+from leakage.responses import score_answer
+from leakage.run_generation import FOLLOWUP, Item
+from leakage.runner import last_line
 
 
 def trial(tok_s: float, parse: float = 0.95, truncated: float = 0.0, seqs: int = 256, ok: bool = True) -> dict:
     return {"engine": {"max_num_seqs": seqs}, "ok": ok, "output_tokens_per_second": tok_s,
             "smoke": {"parse_rate": parse, "truncated_rate": truncated, "mean_output_tokens": 300,
                       "groups": {"ckd/choice": {"parse_rate": parse, "truncated_rate": truncated}}}}
-
-
-class Entrypoint(unittest.TestCase):
-    def test_selects_dependencies_and_forwards_runner_arguments(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bin_dir = Path(tmp) / "bin"
-            bin_dir.mkdir()
-            # Record the arguments to both uv and Python without installing dependencies or loading weights.
-            uv = bin_dir / "uv"
-            uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            uv.chmod(0o755)
-            (bin_dir / "python").symlink_to(uv)
-            env = os.environ | {"VENV": tmp, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CPU_ONLY": "1"}
-            for experiment, manifest, module, option in (("leakage", "experiment", "belief_leakage.runner", "--run-id"),
-                                                         ("steering", "steering", "steering.run", "--out")):
-                with self.subTest(experiment=experiment):
-                    result = subprocess.run([ROOT / "entrypoint.sh", experiment, "--no-install-agents", option, "a b"],
-                                            cwd=tmp, env=env, check=True, text=True, capture_output=True)
-                    args = result.stdout.splitlines()
-                    self.assertIn(f"requirements/{manifest}.txt", args)
-                    self.assertEqual(args[-4:], ["-m", module, option, "a b"])
 
 
 class Tuning(unittest.TestCase):
@@ -134,8 +110,8 @@ class AnswerScoring(unittest.TestCase):
 class AnchoredExport(unittest.TestCase):
     def test_withheld_decision_cannot_change_its_predictor(self):
         import pandas as pd
-        from archive.smolin_wilder_replication.latent.model import OutputSpec, ProbabilisticLatentModel
-        from belief_leakage.fit_pooled import posteriors
+        from leakage.latent_model import OutputSpec, ProbabilisticLatentModel
+        from leakage.fit_pooled import posteriors
 
         specs = [OutputSpec("probability/normal", "probability"), OutputSpec("decision/normal", "binary"),
                  OutputSpec("decision/flip", "binary")]
@@ -148,9 +124,9 @@ class AnchoredExport(unittest.TestCase):
         np.testing.assert_allclose(post, posteriors(model, obs, batch_size=10))
 
     def test_roundtrip_reproduces_curves_and_distinguishes_cutoffs(self):
-        from archive.smolin_wilder_replication.latent.model import OutputSpec, restore_model
-        from belief_leakage.fit_pooled import AnchoredLatentModel, parameter_frame
-        from belief_leakage.responses import cutoff
+        from leakage.latent_model import OutputSpec, restore_model
+        from leakage.fit_pooled import AnchoredLatentModel, parameter_frame
+        from leakage.responses import cutoff
 
         specs = [OutputSpec("probability/normal", "probability"),
                  OutputSpec("threshold_0.5/normal", "binary", cutoff("threshold_0.5")),

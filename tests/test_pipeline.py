@@ -1,6 +1,6 @@
 """End to end on the synthetic backend: generation -> parsing -> fits -> beliefs -> estimators -> report.
 
-The synthetic model (``belief_leakage/synthetic.py``) writes response text from
+The synthetic model (``leakage/synthetic.py``) writes response text from
 known parameters, so the run must recover them.  Short latent fits and 100
 CKD patients keep it to a few minutes; run it on its own:
 
@@ -9,35 +9,48 @@ CKD patients keep it to a few minutes; run it on its own:
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
-from tests.support import run, run_env, synthetic_config
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class SyntheticPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tmp = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        cfg = synthetic_config()
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        cfg = yaml.safe_load((ROOT / "leakage" / "config.yaml").read_text())
         cfg["datasets"]["bespoke"]["samples"] = 20
+        cfg["latent_fit"] = {"epochs": 1500, "patience": 100}
         cfg["models"]["synthetic"]["truth"].update({"parse_failure_rate": 0.01, "think_tags": True})
         cls.truth = cfg["models"]["synthetic"]["truth"]
-        env = run_env(tmp, cfg) | {"SO_DATA_DIR": str(tmp / "data"), "SO_RESULTS_DIR": str(tmp / "results"),
-                                   "SO_FIGURES_DIR": str(tmp / "figures")}
-        steps = [["belief_leakage.run_generation", "--model", "synthetic", "--cases", "100"],
-                 ["belief_leakage.phase3", "--model", "synthetic", "--cases", "100"],
-                 ["belief_leakage.curse", "--models", "synthetic", "--resamples", "100"],
-                 ["belief_leakage.figures"]]
+        (tmp / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+        env = {**os.environ, "SO_CONFIG": str(tmp / "config.yaml"), "SO_DATA_DIR": str(tmp / "data"),
+               "SO_RESULTS_DIR": str(tmp / "results"), "SO_FIGURES_DIR": str(tmp / "figures"),
+               "PYTHONPATH": str(ROOT)}
+        steps = [["leakage.run_generation", "--model", "synthetic", "--cases", "100"],
+                 ["leakage.phase3", "--model", "synthetic", "--cases", "100"],
+                 ["leakage.curse", "--models", "synthetic", "--resamples", "100"]]
         for step in steps:
-            run(step, env)
+            done = subprocess.run([sys.executable, "-m", *step], cwd=ROOT, env=env, capture_output=True, text=True)
+            if done.returncode:
+                raise AssertionError(f"{step[0]} failed:\n{done.stdout[-3000:]}\n{done.stderr[-3000:]}")
         cls.results = tmp / "results" / "curse"
         cls.figures = tmp / "figures"
         cls.est = pd.read_csv(cls.results / "estimates.csv")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
 
     def stat(self, dataset, method, setting, statistic, reference, case_set="all"):
         e = self.est
@@ -93,14 +106,11 @@ class SyntheticPipeline(unittest.TestCase):
         own = bayes[(bayes.beliefs == "own") & (bayes.condition == "all")].iloc[0]
         self.assertAlmostEqual(own.slope_on_bayes, 1.0, delta=0.15)  # the simulated model is Bayesian
 
-    def test_report_figures_and_retention(self):
+    def test_report_and_retention(self):
         text = (self.results / "RESULTS.md").read_text()
         for heading in ("Leakage and theory of mind", "shared by the settings", "sicker against healthier",
                         "role swaps", "placebo", "report-assignment control", "Anomalies"):
             self.assertIn(heading, text)
-        for name in ("curse_estimates", "curse_scatter", "curse_decomposition", "curse_decision_curves",
-                     "curse_thresholds", "curse_bayes"):
-            self.assertTrue((self.figures / f"{name}.png").exists(), name)
         ret = pd.read_csv(self.results / "retention.csv")
         # Only the planted failures (1% of responses) are lost: counted, never imputed.
         rate = ret.parse_failures.sum() / ret.responses.sum()

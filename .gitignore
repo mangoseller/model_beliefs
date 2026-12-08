@@ -1,18 +1,11 @@
-# local documentation
-/docs/
-
-# downloaded and generated data
+# downloaded and generated data (docs/data.md)
 /data/
 /build/
 /outputs/
 /figures/
 /runs/
-/datasets/circuit/
-/datasets/steering/replay/
-/datasets/steering/headers/
-/datasets/steering/identity/
-archive/first_order_toolkit/data/*
-!archive/first_order_toolkit/data/.gitkeep
+first_order/data/*
+!first_order/data/.gitkeep
 
 # large arrays
 *.pt
@@ -23,9 +16,11 @@ archive/first_order_toolkit/data/*
 # environments and caches
 .venv/
 .venv-experiment/
-.venv-steering/
 __pycache__/
 *.pyc
 *.egg-info/
 .ruff_cache/
 .DS_Store
+
+# local documentation (retained locally, not pushed)
+/docs/

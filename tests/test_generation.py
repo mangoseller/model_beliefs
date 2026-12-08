@@ -6,17 +6,16 @@ import hashlib
 import json
 import tempfile
 import unittest
-from contextvars import Context
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
-from belief_leakage import config as C
-from belief_leakage import datasets as DS
-from belief_leakage import run_generation as G
-from belief_leakage import synthetic as S
-from belief_leakage.responses import comprehension, visible_text
+from leakage import config as C
+from datasets import datasets as DS
+from leakage import run_generation as G
+from leakage import synthetic as S
+from leakage.responses import comprehension, visible_text
 
 CKD_CASES = DS.case_ids("ckd")[:3]
 BESPOKE_CASES = DS.case_ids("bespoke")[:2]
@@ -24,9 +23,13 @@ BESPOKE_CASES = DS.case_ids("bespoke")[:2]
 
 class TempCache(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(C, "CACHE", root))
-        self.addCleanup(G.cache_index.cache_clear)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = G.C.CACHE
+        G.C.CACHE = Path(self.tmp.name)
+
+    def tearDown(self):
+        G.C.CACHE = self.saved
+        self.tmp.cleanup()
 
 
 class CacheIntegrity(TempCache):
@@ -55,20 +58,9 @@ class CacheIntegrity(TempCache):
             self.assertEqual(G.run([item])["successful"], 1)
             self.assertFalse(G.pending([item]))
 
-    def test_binding_backend_is_local_to_its_run_context(self):
-        from belief_leakage import binding
-
-        items = G.experiment_items("synthetic", "ckd", CKD_CASES, ["A"], ("probability/normal",))[:3]
-        with binding.synthetic_backend("synthetic"):
-            G.run(items[:1])
-            Context().run(G.run, items[1:2])
-        G.run(items[2:])
-        # Only the binding simulator supplies token ID lists for activation capture.
-        self.assertEqual(["token_ids" in row for row in G.lookup(items)], [True, False, False])
-
     def test_one_parsed_of_one_hundred(self):
         import pandas as pd
-        from belief_leakage.responses import retention
+        from leakage.responses import retention
         frame = pd.DataFrame(dict(model="m", condition="C", dataset="ckd", output="probability/normal",
                                   status=["parsed", "call_error"] + ["not_generated"] * 98))
         summary = retention(frame).iloc[0]

@@ -1,14 +1,15 @@
-# Second-order beliefs in language models
+# Second-order beliefs and lookup circuits in language models
 
-When a model reports what someone else believes, how much of its own private evidence leaks in?
-This repository measures that *curse of knowledge* in Qwen3 8B and 14B, building on Smolin and
-Wilder, *Beliefs and Behavior in Language Models*
-([arXiv:2609.07943](https://arxiv.org/abs/2609.07943)).
+When a model reports what someone else believes, how much of its own private evidence leaks in,
+and what internal circuit causes that leakage? This repository measures the *curse of knowledge*
+and mechanistically localizes, transcribes, and verifies the underlying 4-stage record-lookup and
+lookback circuit across **Qwen3 8B, 14B, and 32B**, building on Smolin and Wilder,
+*Beliefs and Behavior in Language Models* ([arXiv:2609.07943](https://arxiv.org/abs/2609.07943)).
 
-## The experiment
+## The behavioral experiment
 
 The model reads a patient's record. PERSON has a record of the same patient that is missing some
-fields.
+fields (partial) or has altered fields (false).
 
 | We ask the model | Condition | Example |
 | --- | --- | --- |
@@ -18,12 +19,18 @@ fields.
 | What PERSON thinks; it has the full record, PERSON the partial one | C | 25% |
 | What PERSON thinks, if PERSON had the full record | D | 28% |
 
-The study runs two settings, PERSON missing evidence and PERSON given altered evidence.
+**Leakage** $\lambda$ is where C falls between M and D in log-odds $\ell$: $0$ means the model
+kept its private evidence out of PERSON's belief, $1$ means it all leaked in. Across cases, with
+$x = \ell_A - \ell_B$ and $x'$ from a second independent run:
 
-The steering experiments trace how the record-lookup circuit maps the owner named in a question
-to a place on the page, where reader heads fetch the requested field’s value. Each value the
-model writes in a reasoned reply is a fresh lookup, and correcting what the lookup heads read
-brings leakage close to zero in both models.
+$$
+\lambda = \frac{\beta_C}{\beta_D}, \qquad
+\rho = \frac{\mathrm{Cov}(x, x')}{\mathrm{Var}(x)}, \qquad
+\varphi = \frac{\beta_D}{\rho}, \qquad
+\tau = \frac{\beta_D - \beta_C}{\rho},
+$$
+
+where $\beta_C$ and $\beta_D$ are the slopes of $\ell_C - \ell_M$ and $\ell_D - \ell_M$ on $x$.
 
 ## Running it
 
@@ -31,50 +38,21 @@ On a Linux machine with an NVIDIA GPU:
 
 ```bash
 git clone https://github.com/mangoseller/model_beliefs && cd model_beliefs
-./entrypoint.sh leakage --smoke                    # quick check
-nohup ./entrypoint.sh leakage > run.out 2>&1 &     # the full leakage run
+bash run_experiment.sh --smoke                                       # quick behavioral check
+nohup bash run_experiment.sh > run.out 2>&1 &                        # behavioral leakage run
+bash run_experiment.sh --circuit --models qwen3_8b qwen3_14b         # behavioral + circuit suite
+bash run_experiment.sh --circuit-only --model qwen3_32b --stages all # circuit suite only (8B/14B/32B)
 ```
 
-This installs everything, runs the leakage experiment on both models, and packages the results as
-`runs/<run_id>.tar.gz`. Start with `RUN_REPORT.md` inside it.
-
-For steering, run the four default stages (baseline, vectors, dose and reason) or name a stage.
-Results go in `runs/steering/<model>/`. See the [steering stage guide](steering/README.md).
-
-```bash
-./entrypoint.sh steering
-./entrypoint.sh steering analyse --model qwen3_8b
-```
-
-Both commands use Python 3.11. Leakage uses `.venv-experiment` and steering uses `.venv-steering`.
-Set `VENV` to use another environment. Set `CPU_ONLY=1` for CPU PyTorch. For a full leakage run on GPU,
-allow about 120 GB of disk and 48 GB of GPU memory for Qwen3 14B. To reproduce the upstream paper alongside the leakage run, pass `--paper`.
-Existing run IDs retain their saved profile.
-
-## Running studies with local inputs
-
-Set `MODEL_BELIEFS_DATA` to the directory containing your local `circuit/`, `steering/headers/`, `steering/identity/` and `steering/replay/` inputs. If your inputs are laid out differently, point each folder at its own location with `MODEL_BELIEFS_DATA_CIRCUIT`, `MODEL_BELIEFS_DATA_STEERING_HEADERS`, `MODEL_BELIEFS_DATA_STEERING_IDENTITY` or `MODEL_BELIEFS_DATA_STEERING_REPLAY`, or list them in a layout file (`MODEL_BELIEFS_LAYOUT`, or `layout.yaml` inside `MODEL_BELIEFS_DATA`) that maps folder names to paths. `python -m steering.resources` shows where each folder resolves. The Study 2 CKD dataset is located separately, by `SO_DATASETS_DIR`. The behavioral scorers take file paths directly. For example, with `D` pointing to your local behavioral tables:
-
-```bash
-mkdir -p runs/analysis
-python -m steering.scripts.order_swing "$D/order_beliefs.parquet" --out runs/analysis/order.csv
-python -m steering.scripts.score_swaps "$D/swap_continuations.parquet" "$D/swap_sources.parquet" --output runs/analysis/swaps.csv
-python -m steering.scripts.e22_review "$D" --out runs/analysis/reviewed.csv
-```
-
-The E22 review expects keyed reply rows, citation overrides, field-level judgments and lookup margins. Join keys identify the model, patient, arm and draw. The queried field's adoption label supplies the use endpoint. The citation override supplies the separate reply-level endpoint.
-
-The [steering guide](steering/README.md) covers circuit stages. The [header guide](steering/headers.md) lists inputs for header and key experiments. The [identity guide](steering/identity/README.md) documents the behavioral, mechanism and restoration commands.
+This installs dependencies, runs the selected stages, and packages results into
+`runs/<run_id>.tar.gz`. Run `bash run_experiment.sh --help` for all options.
 
 ## Layout
 
-```
-belief_leakage/      the experiment, and its config.yaml
-steering/          the lookup circuit behind the false-evidence leak: steering, patching, the lookup as a program (steering/README.md)
-datasets/          the experiment's input data
-archive/
-  first_order_toolkit/         standalone first-order belief experiments
-  smolin_wilder_replication/   paper reproduction and latent model used by belief_leakage/
+```text
+leakage/           behavioral second-order CKD experiment, latent belief model, estimators & runner
+circuit/           4-stage lookup, leakage & lookback circuit for Qwen3 8B / 14B / 32B (circuit/README.md)
+datasets/          unified dataset loader & prompt builders (datasets/datasets.py) + bundled inputs
 tests/             unit and end-to-end tests
-requirements/      pinned dependencies for the leakage and steering experiments
+requirements/      pinned dependencies for run_experiment.sh
 ```

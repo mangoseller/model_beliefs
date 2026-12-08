@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import re
 import unittest
 
 
-from belief_leakage import datasets as DS
-from belief_leakage.conditions import CONDITIONS, setting_conditions
+from datasets import datasets as DS
+from leakage.conditions import CONDITIONS, setting_conditions
 
 CKD = DS.rows("ckd", list(DS.CKD_FILES))
 BESPOKE = DS.rows("bespoke")
